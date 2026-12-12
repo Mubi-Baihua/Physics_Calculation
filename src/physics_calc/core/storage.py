@@ -15,7 +15,7 @@ import os
 import shutil
 from pathlib import Path
 
-APP_DIR_NAME = "PhysicsCalculator"
+APP_DIR_NAME = "PhysicsCalculation"
 FILES = {
     "units": "units.json",
     "variables": "variables.json",

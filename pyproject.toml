@@ -3,17 +3,17 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "physics-calculator"
+name = "physics-Calculation"
 version = "1.0.0"
-description = "Physics Calculator：物理公式自动匹配、单位换算、分数/小数结果与方程求解"
+description = "Physics Calculation：物理公式自动匹配、单位换算、分数/小数结果与方程求解"
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{ name = "Physics Calculator" }]
-keywords = ["physics", "python", "pyside6", "calculator", "物理"]
+authors = [{ name = "Physics Calculation" }]
+keywords = ["physics", "python", "pyside6", "Calculation", "物理"]
 dependencies = ["PySide6>=6.6"]
 
 [project.gui-scripts]
-physics-calculator = "physics_calc.app:main"
+physics-Calculation = "physics_calc.app:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

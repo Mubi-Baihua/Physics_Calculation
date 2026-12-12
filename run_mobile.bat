@@ -1,5 +1,5 @@
 @echo off
-rem 双击此处：以手机界面启动 Physics Calculator
+rem 双击此处：以手机界面启动 Physics Calculation
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"

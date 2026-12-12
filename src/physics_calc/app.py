@@ -42,9 +42,9 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.setdefault("PHYSICS_CALC_TOUCH", "1")
 
     app = QApplication(args)
-    app.setApplicationName("Physics Calculator")
+    app.setApplicationName("Physics Calculation")
     app.setApplicationVersion(__version__)
-    app.setOrganizationName("Physics Calculator")
+    app.setOrganizationName("Physics Calculation")
     app.setStyle("Fusion")
 
     # 手机端（含 --mobile 预览）跟着系统深浅色走；桌面默认仍是浅色。

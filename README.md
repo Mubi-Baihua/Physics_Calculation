@@ -1,4 +1,4 @@
-# Physics Calculator（物理计算器）
+# Physics Calculation（物理计算器）
 
 一个用 **PySide6** 写的物理计算器：一行输入写清已知量，程序自动挑选「只差一个未知量」的公式，一步一步推出其他物理量；同时支持单位换算、一元方程、方程组与不等式的精确求解。单位和公式全部存放在 JSON 里，随时可以自定义。
 
@@ -8,9 +8,9 @@
 
 单窗口 + 可停靠面板，每个面板都能拖动、浮动、叠成标签页，关闭后可从「视图」菜单重新打开，排布会自动记住。
 
-默认排布：上方从左到右是「历史记录 / 计算 / 常量与变量 / 公式表（单位表叠成标签）」，**输入条横跨整个底部**；「视图 → 重置布局」可随时回到这套排布。菜单栏是「视图 / 帮助 / 设置」——没有「文件」菜单，帮助里只有语法说明，三份 JSON 导入、版本与数据目录都收在「设置」里。设置页按「信息行 / 分隔线 / 版本行（自动更新、检查更新）/ 分隔线 / 数据目录 / 分隔线 / 文件 / 署名」的版式排布；桌面端是**独立窗口**（非模态，可与主窗口同时操作），Android 端是**铺满整屏的独立一页**，不弹对话框、也不占标签栏。两端设置页内容一致，只是手机端没有「打开目录」（进不了系统文件管理器）；「文件」区放 `导入 formulas.json…` / `导入 units.json…` / `导入 variables.json…` 三项。反馈邮箱、项目网址、Github 与署名先留空，填上 `src/physics_calc/__init__.py` 里的常量即会出现。
+默认排布：上方从左到右是「历史记录 / 计算 / 常量与变量 / 公式表（单位表叠成标签）」，**输入条横跨整个底部**；「视图 → 重置布局」可随时回到这套排布。菜单栏是「视图 / 帮助 / 设置」——没有「文件」菜单，帮助里只有语法说明，三份 JSON 导入、版本与数据目录都收在「设置」里。设置页按「信息行 / 分隔线 / 版本行（自动更新、检查更新）/ 分隔线 / 数据目录 / 分隔线 / 文件 / 署名」的版式排布；桌面端是**独立窗口**（非模态，可与主窗口同时操作），Android 端是**铺满整屏的独立一页**，不弹对话框、也不占标签栏。两端设置页内容一致，只是手机端没有「打开目录」（进不了系统文件管理器）；「文件」区放 `导入 formulas.json…` / `导入 units.json…` / `导入 variables.json…` 三项，手机端使用系统文件选择器，取消时直接返回且不触发导入。反馈邮箱、项目网址、Github 与署名先留空，填上 `src/physics_calc/__init__.py` 里的常量即会出现。
 
-Android 上是另一套固定布局：上方是「历史 / 常量变量 / 公式 / 单位」四页标签区（标签栏在页面下方），中间是计算结果，底部是输入框加一排快捷键（`+ − × ÷ = ( ) √`，点一下插到光标处）和「计算 / 语法 / 设置」三个等宽按钮，没有任何可拖动的东西。返回键不会退出应用：先关弹窗、再收键盘、再回主界面/第一个标签页，最后才切到后台。软键盘弹出时标签区自动让位，输入区（含快捷键）始终完整可见。
+Android 上是另一套固定布局：上方是「历史 / 常量变量 / 公式 / 单位」四页标签区（标签栏在页面下方），中间是计算结果，底部是输入框加一排快捷键（`+ − × ÷ = ( ) √`，点一下插到光标处）和「计算 / 语法 / 设置」三个等宽按钮，没有任何可拖动的东西。返回键不会退出应用：先关弹窗、再收键盘、再回主界面/第一个标签页，最后才切到后台。软键盘弹出时标签区自动让位，输入区（含快捷键）始终完整可见；从后台回到前台时会重新校准输入区与键盘位置。
 
 | 面板 | 作用 |
 | --- | --- |
@@ -19,7 +19,7 @@ Android 上是另一套固定布局：上方是「历史 / 常量变量 / 公式
 | 历史记录 | 每条记录一张卡片：上行是算式、下行是结果摘要、右上角是时间。**单击**把这条当时算出的完整结果同步显示到「计算」面板（不重算，看到的就是当初那次）；**双击**回填输入框并重新计算；右键/长按可复制算式、复制结果、删除单条 |
 | 公式表 | 按分类浏览全部公式；单击只选中，**点「复制」按钮（或右键菜单的复制项）才复制**等式，按钮行会显示刚复制的内容；点击不会改动输入框，需要填进去请点「插入」 |
 | 单位表 | 同一量纲内换算；单击只选中，**点「复制」按钮（或右键菜单的复制项）才复制**该格内容（单位符号、数值、换算关系）；需要插入单位请点「插入」 |
-| 常量与变量 | 常量（如重力系数 g）双击数值即可修改；字母变量如 `x = 1 A`，输入中引用该字母时参与计算 |
+| 常量与变量 | 常量（如重力系数 g）双击数值即可修改；字母变量名限一个英文字母，如 `x = 1 A`，输入中引用该字母时参与计算；名称不合规时可改名或取消 |
 
 ## 输入语法
 
@@ -74,10 +74,10 @@ Android 上是另一套固定布局：上方是「历史 / 常量变量 / 公式
 
 ```bash
 pip install -e .
-physics-calculator
+physics-Calculation
 ```
 
-`pip install -e .` 以 src 布局（`src/physics_calc`）可编辑安装，并注册 `physics-calculator` 命令。也可以：
+`pip install -e .` 以 src 布局（`src/physics_calc`）可编辑安装，并注册 `physics-Calculation` 命令。也可以：
 
 ```bash
 python run.py
@@ -118,8 +118,8 @@ cp packaging/app.ico src/physics_calc/data/app.ico
 
 首次运行自动生成：
 
-- Windows：`%APPDATA%\PhysicsCalculator\`
-- macOS / Linux：`~/.config/PhysicsCalculator/`
+- Windows：`%APPDATA%\PhysicsCalculation\`
+- macOS / Linux：`~/.config/PhysicsCalculation/`
 - 也可用环境变量 `PHYSICS_CALC_DATA` 指定目录
 
 ```
@@ -130,7 +130,7 @@ formulas.json   公式（名称、分类、等式、说明）
 
 界面里新增/删除公式与单位时会先做完整校验（等式能否解析、符号是否已定义、单位量纲是否存在），有错逐条列出，不会写坏文件。用户没有改动过的文件随内置数据一起更新，改过的保持不变。
 
-设置页的「文件」区可分别导入这三份 JSON：选文件后先与另外两份现有数据组合做一次完整校验，确认无误再覆盖用户目录里的对应文件并立即重载界面。导入的内容会被标记为自定义，之后升级时不会被内置数据覆盖；要恢复内置数据仍用设置页的「用内置数据覆盖」。
+设置页的「文件」区可分别导入这三份 JSON：手机端通过系统原生文件选择器异步选择，取消选择不会阻塞应用或修改数据；选中文件后先与另外两份现有数据组合做一次完整校验，确认无误再覆盖用户目录里的对应文件并立即重载界面。导入的内容会被标记为自定义，之后升级时不会被内置数据覆盖；要恢复内置数据仍用设置页的「用内置数据覆盖」。
 
 ### 数据格式
 
@@ -217,27 +217,27 @@ python tools/screenshot.py
 
 Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本地装 Nuitka / Inno Setup / Android SDK。
 
-在仓库的 **Actions → 打包 Physics Calculator → Run workflow** 里选目标：
+在仓库的 **Actions → 打包 Physics Calculation → Run workflow** 里选目标：
 
 | target | 产物 |
 | --- | --- |
-| `windows` | `PhysicsCalculator-Windows-Setup` 里的 `Physics Calculator <版本> setup.exe` |
-| `android` | `PhysicsCalculator-Android-APK` 里的 `PhysicsCalculator-<版本>-arm64.apk` |
+| `windows` | `PhysicsCalculation-Windows-Setup` 里的 `Physics Calculation <版本> setup.exe` |
+| `android` | `PhysicsCalculation-Android-APK` 里的 `PhysicsCalculation-<版本>-arm64.apk` |
 | `both` | 两个作业并行跑，互不影响：一个失败不会连累另一个 |
 
 流程只上传 Artifact，**不发 Release、不写回分支**。版本号取自 `src/physics_calc/__init__.py` 的 `__version__`，改完再点 Run workflow 即可。
 
-- Windows：Nuitka 打出 `main.dist`，再由 Inno Setup 编译成安装包（脚本在 `.github/inno/PhysicsCalculator.iss`）。
+- Windows：Nuitka 打出 `main.dist`，再由 Inno Setup 编译成安装包（脚本在 `.github/inno/PhysicsCalculation.iss`）。
 - Android：`pyside6-android-deploy` + buildozer，使用 Qt 官方的 `android_aarch64` 轮子；Android 作业固定在 Python 3.11，因为官方轮子是 cp311 标签。
-- **固定签名**：debug 包的签名由仓库自带的 `packaging/debug_keystore.b64` 提供，`packaging/android_build.py` 启动时无条件还原到 `~/.android/debug.keystore`，**不需要配置任何 GitHub Secret**，每次构建都是同一把钥匙（SHA1 `D9:05:B3:89:E7:E3:1B:37:03:4F:C8:F5:DC:18:88:D8:FB:FE:9B:8D`），新包可以直接覆盖安装。只在手机上还装着更早的「随机签名」旧包时需要先卸载一次：`adb uninstall org.physicscalculator.physicscalculator`。
+- **固定签名**：debug 包的签名由仓库自带的 `packaging/debug_keystore.b64` 提供，`packaging/android_build.py` 启动时无条件还原到 `~/.android/debug.keystore`，**不需要配置任何 GitHub Secret**，每次构建都是同一把钥匙（SHA1 `D9:05:B3:89:E7:E3:1B:37:03:4F:C8:F5:DC:18:88:D8:FB:FE:9B:8D`），新包可以直接覆盖安装。只在手机上还装着更早的「随机签名」旧包时需要先卸载一次：`adb uninstall org.physicsCalculation.physicsCalculation`。
 
 本地手工打 Windows 包（可选）：
 
 ```bash
 pip install nuitka PySide6==6.9.3
 python -m nuitka --standalone --enable-plugin=pyside6 --windows-console-mode=disable ^
-  --main=src/physics_calc/__main__.py --output-filename="Physics Calculator" ^
+  --main=src/physics_calc/__main__.py --output-filename="Physics Calculation" ^
   --output-folder-name=main --include-package=physics_calc --include-package-data=physics_calc
-ISCC.exe /DMyAppVersion=1.0.0 /DOutputBaseFilename="Physics Calculator 1.0.0 setup" ^
-  /DMyAppExeName="Physics Calculator.exe" /DRepoRoot="%CD%" .github\inno\PhysicsCalculator.iss
+ISCC.exe /DMyAppVersion=1.0.0 /DOutputBaseFilename="Physics Calculation 1.0.0 setup" ^
+  /DMyAppExeName="Physics Calculation.exe" /DRepoRoot="%CD%" .github\inno\PhysicsCalculation.iss
 ```

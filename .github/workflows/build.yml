@@ -1,4 +1,4 @@
-name: 打包 Physics Calculator
+name: 打包 Physics Calculation
 
 # 触发方式：Actions 页面手动 Run workflow。
 # 三个输入项：
@@ -7,8 +7,8 @@ name: 打包 Physics Calculator
 #   python_version Windows 打包用的 Python（Android 固定 3.11）
 #
 # 产物只有 Actions 里的 Artifact，不发 Release、不写回仓库分支：
-#   PhysicsCalculator-Windows-Setup   → Physics Calculator <版本> setup.exe
-#   PhysicsCalculator-Android-APK     → PhysicsCalculator-<版本>-arm64-v8a.apk
+#   PhysicsCalculation-Windows-Setup   → Physics Calculation <版本> setup.exe
+#   PhysicsCalculation-Android-APK     → PhysicsCalculation-<版本>-arm64-v8a.apk
 #
 # 两个作业之间没有 needs 关系，也不共享 fail-fast：
 #   Windows 失败不会阻止 Android，Android 失败也不会让 Windows 的安装包消失。
@@ -47,7 +47,7 @@ env:
   PYTHONIOENCODING: 'utf-8'
   PIP_PROGRESS_BAR: 'off'
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
-  APP_NAME: Physics Calculator
+  APP_NAME: Physics Calculation
 
 jobs:
   # ==========================================================================
@@ -170,7 +170,7 @@ jobs:
           if (-not $iscc) { throw '未找到 ISCC.exe，无法生成安装包' }
           Write-Host "使用编译器：$iscc"
 
-          $script = Join-Path $env:GITHUB_WORKSPACE '.github\inno\PhysicsCalculator.iss'
+          $script = Join-Path $env:GITHUB_WORKSPACE '.github\inno\PhysicsCalculation.iss'
           & $iscc `
             "/DMyAppVersion=$env:VERSION" `
             "/DOutputBaseFilename=$env:SETUP_BASE" `
@@ -190,7 +190,7 @@ jobs:
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
-          name: PhysicsCalculator-Windows-Setup
+          name: PhysicsCalculation-Windows-Setup
           path: release/*.exe
           if-no-files-found: error
           retention-days: 30
@@ -204,7 +204,7 @@ jobs:
   #   2) 改写 buildozer.spec 里的应用名，再直接调用 buildozer 编译。
   # 不一步跑完的原因有两个：
   #   * 该工具把 --name 同时写进 package.name，带空格会生成非法包名，所以包名用
-  #     PhysicsCalculator、桌面显示名用 "Physics Calculator"，只能分两步改；
+  #     PhysicsCalculation、桌面显示名用 "Physics Calculation"，只能分两步改；
   #   * 该工具在异常时只打印 traceback 并以 0 退出，失败时看不出原因，
   #     直接调 buildozer 才能拿到真实退出码。
   # ==========================================================================
@@ -219,9 +219,9 @@ jobs:
       # 所以这里的 Python 不能跟着 windows 那个输入走
       ANDROID_PYTHON: '3.11'
       # package.name 必须是合法标识符，不能有空格
-      ANDROID_PACKAGE_NAME: PhysicsCalculator
+      ANDROID_PACKAGE_NAME: PhysicsCalculation
       # 手机桌面上的显示名
-      ANDROID_APP_LABEL: Physics Calculator
+      ANDROID_APP_LABEL: Physics Calculation
 
     steps:
       - name: 检出代码
@@ -681,7 +681,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PhysicsCalculator-Android-APK
+          name: PhysicsCalculation-Android-APK
           path: release_android/
           if-no-files-found: warn
           retention-days: 30

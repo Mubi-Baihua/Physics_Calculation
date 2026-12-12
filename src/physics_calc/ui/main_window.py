@@ -6,11 +6,27 @@ import os
 
 from fractions import Fraction
 
-from PySide6.QtCore import QEvent, QRect, QSettings, QStandardPaths, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
+from PySide6.QtCore import (
+    QEvent,
+    QRegularExpression,
+    QRect,
+    QSettings,
+    QStandardPaths,
+    Qt,
+    QTimer,
+    QUrl,
+)
+from PySide6.QtGui import (
+    QAction,
+    QDesktopServices,
+    QGuiApplication,
+    QKeySequence,
+    QRegularExpressionValidator,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QDialogButtonBox,
     QDockWidget,
     QFileDialog,
     QFrame,
@@ -18,6 +34,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -59,6 +76,14 @@ from .panels import (
 
 LAYOUT_VERSION = 5
 
+
+def normalize_variable_name(value: str) -> str | None:
+    """Return a normalized one-letter ASCII variable name, if valid."""
+    letter = (value or "").strip().lower()
+    if len(letter) == 1 and letter.isascii() and letter.isalpha():
+        return letter
+    return None
+
 #: 桌面上预览手机界面时的窗口尺寸，接近主流手机的逻辑分辨率
 MOBILE_PREVIEW = (411, 914)
 
@@ -77,7 +102,7 @@ HELP_TEXT = """<b>输入规则</b>
 <li><b>立方根 / n 次根</b>：<b>根号后紧跟的数字是根指数</b>，例如 <code>9√3</code> 是 9 的立方根（³√9）、<code>8√3</code> = 2、<code>16√4</code> 是 16 的四次方根；<b>根号前用括号隔开表示倍数</b>，例如 <code>3(√9)</code> 是 3 倍根号 9，等于 9。</li>
 <li><b>三角函数</b>：<code>sin30</code>、<code>sin(30°)</code>、<code>cos60</code>、<code>tan45</code>，默认按「度」算；要按弧度写 <code>sin(0.5rad)</code>。空格、全角都会被忽略。</li>
 <li><b>精确形式统一写在「分数」列</b>：<code>√8</code> 显示 <code>2√2</code>、<code>sin45</code> 显示 <code>√2/2</code>、<code>9√3</code> 显示 <code>³√9</code>，也就是化简前/计算前的根式写法；数值列仍给小数。</li>
-<li><b>字母变量</b>：<code>x=1A,b=2A</code> 定义变量后，<code>x+b</code> 直接得 <code>3A</code>；也可在「常量与变量」面板里填写。</li>
+<li><b>字母变量</b>：变量名限一个英文字母；<code>x=1A,b=2A</code> 定义变量后，<code>x+b</code> 直接得 <code>3A</code>；也可在「常量与变量」面板里填写，不合规时可改名或取消。</li>
 <li><b>常量</b>：重力系数 g 默认 <code>10N/kg</code>，在「常量与变量」面板中双击数值即可修改，输入里写 <code>g=9.8N/kg</code> 可临时覆盖。</li>
 <li>只写数值和单位时（例如 <code>2m</code>），程序按同一行其它已知量判断它属于哪个物理量；仍有多种可能时，在输入框下方列出相关的选项。</li>
 <li>同一物理量有多条公式时（例如串联与并联），结果表上方会给出单选按钮，选择后重新计算。</li>
@@ -91,7 +116,7 @@ HELP_TEXT = """<b>输入规则</b>
 class MainWindow(QMainWindow):
     def __init__(self, *, mobile: bool | None = None) -> None:
         super().__init__()
-        self.setWindowTitle("Physics Calculator")
+        self.setWindowTitle("Physics Calculation")
         self.setDockNestingEnabled(True)
         self.setDockOptions(
             QMainWindow.AnimatedDocks
@@ -106,6 +131,7 @@ class MainWindow(QMainWindow):
         self.preferred: dict[str, str] = {}
         self._last_text = ""
         self._settings_dialog: QDialog | None = None
+        self._active_import_dialog: QFileDialog | None = None
         self._state_restored = False
         # 截图 / 测试时可以关掉「记住布局」
         self.remember_layout = os.environ.get("PHYSICS_CALC_NO_STATE") != "1"
@@ -389,7 +415,24 @@ class MainWindow(QMainWindow):
         screen = self.screen() or QGuiApplication.primaryScreen()
         if screen is not None:
             screen.availableGeometryChanged.connect(self._on_keyboard_rect)
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self._on_application_state_changed)
         QTimer.singleShot(0, self._on_keyboard_rect)
+
+    def _on_application_state_changed(self, state: Qt.ApplicationState) -> None:
+        if not self.mobile or state != Qt.ApplicationActive:
+            return
+        # Android restores the Activity, window size, and IME on separate callbacks.
+        for delay in (0, 120, 320):
+            QTimer.singleShot(delay, self._refresh_mobile_keyboard_layout)
+
+    def _refresh_mobile_keyboard_layout(self) -> None:
+        app = QGuiApplication.instance()
+        if app is None or app.applicationState() != Qt.ApplicationActive:
+            return
+        self._fix_mobile_input_height()
+        self._on_keyboard_rect()
 
     @staticmethod
     def _overlap_spacer(window: QRect, keyboard: QRect, window_height: int) -> int:
@@ -767,10 +810,39 @@ class MainWindow(QMainWindow):
 
     def add_variable(self, letter: str, value_text: str, unit_text: str) -> None:
         """在「变量」面板里添加或改写一个字母变量（一律小写）。"""
-        letter = (letter or "").strip().lower()
-        if len(letter) != 1 or not letter.isascii() or not letter.isalpha():
-            self.statusBar().showMessage("变量名只能是一个英文字母（统一用小写）。", 5000)
-            return
+        normalized = normalize_variable_name(letter)
+        if normalized is None:
+            candidate = (letter or "").strip()
+            while normalized is None:
+                dialog = QInputDialog(self)
+                dialog.setInputMode(QInputDialog.TextInput)
+                dialog.setWindowTitle("变量名不合规")
+                shown = candidate or "（空）"
+                dialog.setLabelText(
+                    f"「{shown}」不是合规变量名。请改为一个英文字母，或取消添加。"
+                )
+                dialog.setTextValue(candidate)
+                line_edit = dialog.findChild(QLineEdit)
+                button_box = dialog.findChild(QDialogButtonBox)
+                if line_edit is not None:
+                    line_edit.setValidator(
+                        QRegularExpressionValidator(
+                            QRegularExpression("[A-Za-z]"), line_edit
+                        )
+                    )
+                    if button_box is not None:
+                        ok_button = button_box.button(QDialogButtonBox.Ok)
+                        if ok_button is not None:
+                            line_edit.textChanged.connect(
+                                lambda _text, edit=line_edit, button=ok_button:
+                                    button.setEnabled(edit.hasAcceptableInput())
+                            )
+                            ok_button.setEnabled(line_edit.hasAcceptableInput())
+                if dialog.exec() != QDialog.Accepted:
+                    return
+                candidate = dialog.textValue()
+                normalized = normalize_variable_name(candidate)
+        letter = normalized
         if letter in get_library().constants():
             self.statusBar().showMessage(
                 f"{letter} 是常量，请直接修改常量表中的数值。", 5000
@@ -1009,14 +1081,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("已重新加载数据。", 5000)
 
     def import_data(self, name: str, *, parent: QWidget | None = None) -> None:
-        """选一个外部 JSON 导入。手机上用纯 Qt 文件浏览器，绝不调系统选择器。
-
-        Android 上 ``QFileDialog`` 会启动系统的文件选择器 Activity，取消或点
-        右上角叉时与 Qt 事件循环冲突，整个界面卡死（非模态 ``open()`` 版本在
-        真机上仍复现）。手机端改用panels.X 的 ``MobileFileDialog``：QListWidget
-        自己浏览目录，全程在 Qt 主线程，叉掉只是普通 reject。桌面保持原生
-        文件对话框，行为不变。
-        """
+        """选择外部 JSON 导入；手机端也使用系统文件选择器，并异步处理取消。"""
         filename = storage.FILES[name]
         start = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
         if not start:
@@ -1025,11 +1090,21 @@ class MainWindow(QMainWindow):
         owner = parent if parent is not None else self
 
         if is_mobile_platform():
-            from .panels import MobileFileDialog
-
-            dialog = MobileFileDialog(owner, f"导入 {filename}", start)
-            if dialog.exec() == QDialog.Accepted and dialog.selected_path:
-                self._import_file(name, dialog.selected_path, parent=owner)
+            if self._active_import_dialog is not None:
+                self._active_import_dialog.raise_()
+                return
+            dialog = QFileDialog(
+                owner, f"导入 {filename}", start, "JSON 文件 (*.json);;所有文件 (*)"
+            )
+            dialog.setFileMode(QFileDialog.ExistingFile)
+            dialog.setAcceptMode(QFileDialog.AcceptOpen)
+            dialog.setWindowModality(Qt.WindowModal)
+            self._active_import_dialog = dialog
+            dialog.finished.connect(
+                lambda result, active=dialog, key=name, dialog_owner=owner:
+                    self._finish_import_dialog(key, active, result, dialog_owner)
+            )
+            dialog.open()
             return
 
         path, _ = QFileDialog.getOpenFileName(
@@ -1037,6 +1112,20 @@ class MainWindow(QMainWindow):
         )
         if path:
             self._import_file(name, path, parent=owner)
+
+    def _finish_import_dialog(
+        self, name: str, dialog: QFileDialog, result: int, owner: QWidget
+    ) -> None:
+        """Release the asynchronous native picker on accept and cancel alike."""
+        if self._active_import_dialog is dialog:
+            self._active_import_dialog = None
+        selected = dialog.selectedFiles() if result == QDialog.Accepted else []
+        dialog.deleteLater()
+        if selected and selected[0]:
+            path = selected[0]
+            QTimer.singleShot(
+                0, lambda: self._import_file(name, path, parent=owner)
+            )
 
     def _import_file(self, name: str, path: str, *, parent: QWidget | None = None) -> None:
         """读文件、校验、确认、写盘、重载。选文件路径后统一走这里。"""
@@ -1150,7 +1239,7 @@ class MainWindow(QMainWindow):
             self.showMaximized()
             return
 
-        self.setWindowTitle("Physics Calculator — 手机界面预览")
+        self.setWindowTitle("Physics Calculation — 手机界面预览")
         if screen is None:
             self.resize(*MOBILE_PREVIEW)
             return

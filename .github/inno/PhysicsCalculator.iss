@@ -1,12 +1,12 @@
 ; ============================================================================
-;  Physics Calculator —— 安装包脚本（Inno Setup 6）
+;  Physics Calculation —— 安装包脚本（Inno Setup 6）
 ;
 ;  由 .github/workflows/build.yml 调用，版本号与输出文件名全部通过 /D 注入：
 ;    ISCC.exe /DMyAppVersion=1.0.0 ^
-;             /DOutputBaseFilename="Physics Calculator 1.0.0 setup" ^
-;             /DMyAppExeName="Physics Calculator.exe" ^
+;             /DOutputBaseFilename="Physics Calculation 1.0.0 setup" ^
+;             /DMyAppExeName="Physics Calculation.exe" ^
 ;             /DRepoRoot="D:\F-Dev\BIG\Physics_Calculation" ^
-;             ".github\inno\PhysicsCalculator.iss"
+;             ".github\inno\PhysicsCalculation.iss"
 ;
 ;  本地手工编译（需先跑 Nuitka 得到 main.dist）时可以不传 /D，
 ;  下面的默认值会按仓库布局去找 main.dist 并输出到 release\。
@@ -22,10 +22,10 @@
   #define MyAppVersion "1.0.0"
 #endif
 #ifndef MyAppExeName
-  #define MyAppExeName "Physics Calculator.exe"
+  #define MyAppExeName "Physics Calculation.exe"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "Physics Calculator " + MyAppVersion + " setup"
+  #define OutputBaseFilename "Physics Calculation " + MyAppVersion + " setup"
 #endif
 #ifndef SourceDistDir
   #define SourceDistDir RepoRoot + "\main.dist"
@@ -38,8 +38,8 @@
 #endif
 
 ; ---- 固定信息 --------------------------------------------------------------
-#define MyAppName "Physics Calculator"
-#define MyAppPublisher "Physics Calculator"
+#define MyAppName "Physics Calculation"
+#define MyAppPublisher "Physics Calculation"
 #define MyAppId "{{4C1B7F62-9D3E-4A55-9F2C-1E8B6A0D7C31}"
 
 [Setup]

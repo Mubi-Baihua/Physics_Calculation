@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import copy
-import os
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
 
-from PySide6.QtCore import QEvent, QRectF, QSettings, QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -102,122 +101,6 @@ def fit_dialog(dialog: QDialog, preferred_width: int = 460) -> None:
     dialog.setMinimumWidth(min(dialog.minimumWidth(), limit))
     dialog.setMaximumWidth(limit)
     dialog.resize(limit, max(140, dialog.sizeHint().height()))
-
-
-class MobileFileDialog(QDialog):
-    """手机端选 JSON 文件的对话框：纯 Qt 控件，绝不调系统文件选择器。
-
-    Android 上 ``QFileDialog`` 会启动系统的文件选择器 Activity，取消/关闭时
-    和 Qt 的事件循环冲突，右上的叉一点整个界面就卡死（上一版非模态 ``open()``
-    在真机上仍复现）。这里用 QListWidget 自己浏览目录，全程不离开 Qt 主线程：
-    点「上级」返回、点文件夹进入、点 .json 选中，右上角叉或返回键直接 reject。
-    """
-
-    def __init__(self, parent: QWidget | None, title: str, start_dir: str):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.selected_path = ""
-        self._dir = start_dir or os.path.expanduser("~")
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
-
-        self.path_label = QLabel()
-        self.path_label.setObjectName("MonoPath")
-        self.path_label.setWordWrap(True)
-        layout.addWidget(self.path_label)
-
-        self.list = QListWidget()
-        self.list.setObjectName("FileList")
-        self.list.itemDoubleClicked.connect(self._on_double_clicked)
-        self.list.itemClicked.connect(lambda _item: self.selection_changed())
-        layout.addWidget(self.list, 1)
-
-        nav = QHBoxLayout()
-        up = QPushButton("↑ 上级")
-        up.setObjectName("Small")
-        up.clicked.connect(self._go_up)
-        nav.addWidget(up)
-        nav.addStretch(1)
-        layout.addLayout(nav)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Open | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        # 让「打开」在没有选中 .json 时不可点，避免用户困惑
-        self._open_button = buttons.button(QDialogButtonBox.Open)
-        self._open_button.setEnabled(False)
-
-        self._load(self._dir)
-        fit_dialog(self, 420)
-
-    def _load(self, path: str) -> None:
-        """列出目录下的子文件夹和 .json 文件；读不到时降级到可访问目录。"""
-        path = os.path.abspath(path)
-        # 目录不可读（Android scoped storage 常见）：退到应用私有目录
-        if not os.path.isdir(path) or not os.access(path, os.R_OK):
-            for fallback in (
-                str(storage.user_dir()),
-                QStandardPaths.writableLocation(QStandardPaths.DownloadLocation),
-                os.path.expanduser("~"),
-                "/",
-            ):
-                if fallback and os.path.isdir(fallback) and os.access(fallback, os.R_OK):
-                    path = os.path.abspath(fallback)
-                    break
-        self._dir = path
-        self.path_label.setText(path)
-        self.list.clear()
-        self._open_button.setEnabled(False)
-        self.selected_path = ""
-        try:
-            entries = sorted(os.scandir(path), key=lambda entry: (not entry.is_dir(), entry.name.lower()))
-        except OSError as error:
-            item = QListWidgetItem(f"（无法读取：{error}）")
-            item.setFlags(Qt.NoItemFlags)
-            self.list.addItem(item)
-            return
-        for entry in entries:
-            if entry.name.startswith("."):
-                continue
-            if entry.is_dir():
-                item = QListWidgetItem(f"📁 {entry.name}")
-                item.setData(Qt.UserRole, ("dir", entry.path))
-                self.list.addItem(item)
-            elif entry.name.lower().endswith(".json"):
-                item = QListWidgetItem(entry.name)
-                item.setData(Qt.UserRole, ("file", entry.path))
-                self.list.addItem(item)
-
-    def _on_double_clicked(self, item: QListWidgetItem) -> None:
-        kind, path = item.data(Qt.UserRole)
-        if kind == "dir":
-            self._load(path)
-        else:
-            self.selected_path = path
-            self.accept()
-
-    def selection_changed(self) -> None:
-        """当前实现里单选不自动确认，保留给外部按需调用。"""
-        items = self.list.selectedItems()
-        if not items:
-            return
-        data = items[0].data(Qt.UserRole)
-        if data and data[0] == "file":
-            self.selected_path = data[1]
-            self._open_button.setEnabled(True)
-
-    def _go_up(self) -> None:
-        parent = os.path.dirname(self._dir.rstrip("/")) or "/"
-        self._load(parent)
-
-    def _accept(self) -> None:
-        if not self.selected_path:
-            self.selection_changed()
-        if self.selected_path:
-            self.accept()
 
 
 def _right(text: str) -> QTableWidgetItem:
@@ -1641,7 +1524,7 @@ class AssignPanel(QWidget):
         letter = self.letter_edit.text().strip()
         value = self.value_edit.text().strip()
         unit = self.unit_edit.text().strip()
-        if not letter or not value:
+        if not value:
             return
         self.variableAdded.emit(letter, value, unit)
 
@@ -1828,7 +1711,7 @@ class SettingsPage(QWidget):
         # -- 版本与更新 ---------------------------------------------------
         version_row = QHBoxLayout()
         version_row.setSpacing(10)
-        self.version_label = QLabel(f"Physics Calculator 版本：{__version__}")
+        self.version_label = QLabel(f"Physics Calculation 版本：{__version__}")
         self.version_label.setWordWrap(False)
         self.version_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         version_row.addWidget(self.version_label, 1)
@@ -1908,7 +1791,7 @@ class SettingsPage(QWidget):
         """窄屏上把版本文字缩短，避免「版本：1.0.0」被挤成两行。"""
         super().resizeEvent(event)
         self.version_label.setText(
-            f"Physics Calculator 版本：{self._version}"
+            f"Physics Calculation 版本：{self._version}"
             if self.width() >= 400
             else f"版本：{self._version}"
         )
