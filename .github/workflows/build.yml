@@ -605,6 +605,14 @@ jobs:
               arch="$(printf '%s' "$base" | grep -oE 'arm64-v8a|x86_64' | head -n 1 || true)"
               [ -n "$arch" ] || arch=android
               cp "$apk" "release_android/${ANDROID_PACKAGE_NAME}-${APK_VERSION}-${arch}.apk"
+
+              # libshiboken6 需要 std::__ndk1::__hash_memory，只有 NDK r30+ 的
+              # libc++ 才导出；装包前先确认打进去的那份是对的，否则装上就闪退。
+              if unzip -p "$apk" "lib/${arch}/libc++_shared.so" 2>/dev/null | grep -aq "__hash_memory"; then
+                echo "libc++_shared.so 含 __hash_memory：通过"
+              else
+                echo "::warning::${arch} 的 libc++_shared.so 缺少 __hash_memory，安装后会闪退"
+              fi
             done
           fi
           ls -la release_android
