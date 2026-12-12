@@ -26,6 +26,7 @@ from .expr import (
     solve_equation,
     variables,
 )
+from .radical import radical_text
 from .library import (
     Formula,
     from_si,
@@ -97,6 +98,8 @@ class ResultRow:
     is_target: bool = False
     value_si: Fraction | None = None
     text: str = ""
+    #: 精确的根式写法（√8 -> 2√2、sin45 -> √2/2），显示在「分数」列
+    exact_text: str = ""
 
     @property
     def decimal(self) -> str:
@@ -107,7 +110,7 @@ class ResultRow:
 
     @property
     def fraction(self) -> str:
-        return fraction_text(self.value) or ""
+        return self.exact_text or fraction_text(self.value) or ""
 
     def line(self) -> str:
         unit = f" {self.unit}" if self.unit else ""
@@ -181,6 +184,8 @@ class Command:
     variables: dict[str, Assignment] = field(default_factory=dict)
     #: 等待上下文确定的「数值 + 单位」
     pending: list[Pending] = field(default_factory=list)
+    #: 已赋值符号各自的单位（来自「赋给字母」或变量面板），显示时优先于库里的默认单位
+    scope_units: dict[str, str] = field(default_factory=dict)
     system: bool = False
     conversion: tuple[Fraction, str, list[str]] | None = None
     error: str | None = None
@@ -451,6 +456,13 @@ def parse_command(
                     scope_units[letter] = item.unit
             index += 1
     _resolve_pending(command, choices)
+    command.scope_units = dict(scope_units)
+    # 字母变量统一小写；若用户按大写物理量符号输入，也让它沿用赋值时的单位
+    for key, unit in list(command.scope_units.items()):
+        if len(key) == 1 and key.islower():
+            upper = key.upper()
+            if upper in get_library().variables:
+                command.scope_units.setdefault(upper, unit)
     return command
 
 
@@ -1118,17 +1130,23 @@ def _run_calc(
     chain = solve_chain(known, preferred=preferred)
     rows: list[ResultRow] = []
     warnings: list[str] = []
+    library = get_library()
+    literal_env: dict[str, Fraction] = dict(assigned)
+    literal_env.update(command.known)
 
     # 普通算式：直接给出结果，不带单位
     if command.expressions:
-        literal_env: dict[str, Fraction] = dict(assigned)
-        literal_env.update(command.known)
         for text in command.expressions:
             value = _literal(text, literal_env)
             if value is None:
                 warnings.append(f"无法计算「{text}」。")
                 continue
-            rows.append(ResultRow(symbol="", name="结果", value=value, source=text))
+            rows.append(
+                ResultRow(
+                    symbol="", name="结果", value=value, source=text,
+                    exact_text=radical_text(text, literal_env) or "",
+                )
+            )
 
     # 同量纲加减：123a+2a -> 125 A；x+b 按各自单位相加
     for text, total_si, unit in command.sums:
@@ -1142,6 +1160,7 @@ def _run_calc(
                 dimension=library.units[unit].dimension,
                 source=text,
                 value_si=total_si,
+                exact_text=radical_text(text, literal_env) or "",
             )
         )
 
@@ -1161,11 +1180,20 @@ def _run_calc(
         )
 
     for symbol, value in command.known.items():
-        rows.append(
-            make_row(
-                symbol, value, source=command.known_source.get(symbol, "输入"), is_known=True
-            )
+        row = make_row(
+            symbol, value, source=command.known_source.get(symbol, "输入"), is_known=True
         )
+        # 「赋给字母 / 变量面板」里指定的单位优先：把 Q 定成 125 A 时，
+        # 结果行就该显示 A（及电流量纲），而不是库里 Q 默认的「热量 J」
+        unit = command.scope_units.get(symbol, "")
+        if command.known_source.get(symbol) == "赋值" and unit in library.units:
+            dimension = library.units[unit].dimension
+            row.unit = unit
+            row.dimension = dimension
+            row.value = from_si(value, unit)
+            dim = library.dimensions.get(dimension)
+            row.name = dim.name if dim else symbol
+        rows.append(row)
     for step in chain.steps:
         rows.append(
             make_row(

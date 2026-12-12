@@ -550,18 +550,19 @@ jobs:
       # debug 包用 ~/.android/debug.keystore 签名，而每个 GitHub runner 都是全新的，
       # 该文件不存在时 AGP 会随机生成一份 —— 于是每次打包的签名都不一样，手机上
       # 覆盖安装必然报 INSTALL_FAILED_UPDATE_INCOMPATIBLE，只能先卸载（数据全丢）。
-      # 这里用仓库 Secret 里的固定 keystore 覆盖，让所有构建共用同一签名。
+      # 固定 key 现在随仓库提供（packaging/debug_keystore.b64），不再依赖 Secret；
+      # android_build.py 启动时还会再还原一次，本地打包同样生效。
       - name: 还原固定签名
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_B64}" ]; then
-            echo "::warning::未配置 ANDROID_DEBUG_KEYSTORE_B64，本次使用随机 debug 签名，新包无法覆盖安装"
-            exit 0
-          fi
           mkdir -p "$HOME/.android"
-          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          if [ -n "${KEYSTORE_B64}" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          else
+            base64 -d "$GITHUB_WORKSPACE/packaging/debug_keystore.b64" > "$HOME/.android/debug.keystore"
+          fi
           chmod 600 "$HOME/.android/debug.keystore"
           echo "已还原固定 debug keystore："
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey

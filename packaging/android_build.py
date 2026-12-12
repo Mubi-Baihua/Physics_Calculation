@@ -1,4 +1,4 @@
-"""在 CI 里离线运行 buildozer，并做三处修正。
+"""在 CI 里离线运行 buildozer，并做四处修正。
 
 1. **跳过 sdkmanager 远端索引**
 
@@ -33,17 +33,28 @@
    更新的 NDK（r30+）里的那份覆盖掉，libc++ 向下兼容，r28 编出来的
    Qt / shiboken 照样能用。
 
+4. **状态栏配色与键盘适配**
+
+   Android 默认状态栏是纯黑，浅色界面上方会出现一条黑带；同时窗口若用
+   `adjustPan`，软键盘会直接盖住底部输入区。补丁把状态栏染成应用底色
+   （并让图标变深色），同时设 `SOFT_INPUT_ADJUST_RESIZE`，键盘弹出时窗口
+   会真正变矮，Qt 侧的「紧凑布局」才有机会把标签区收起来、保住快捷键。
+
 用法与 `python -m buildozer` 完全一致：
     python packaging/android_build.py -v android debug
 """
 
 import configparser
+import base64
 import glob
 import os
 import re
 import shutil
 import subprocess
 import sys
+
+#: 仓库里自带的固定 debug key（base64 文本），不依赖 GitHub Secret
+KEYSTORE_B64_FILE = "debug_keystore.b64"
 
 #: shiboken6 需要、而 NDK r27/r28 的 libc++ 不导出的符号
 REQUIRED_SYMBOL = "__hash_memory"
@@ -125,17 +136,151 @@ def _patch_back_key_toast() -> bool:
         return False
 
     pattern = re.compile(
-        r"    @Override\n    public boolean onKeyDown\(int keyCode, KeyEvent event\) \{.*?\n    \}\n",
+        r"(?:    @Override\n)?    public boolean onKeyDown\(int keyCode, KeyEvent event\) \{.*?\n    \}\n",
         re.DOTALL,
     )
     patched, count = pattern.subn(BACK_KEY_OVERRIDE, source, count=1)
     if count != 1:
-        print("[android_build] ::warning::启动类 onKeyDown 结构与预期不符，未打补丁", flush=True)
+        print(
+            "[android_build] ::warning::启动类 onKeyDown 结构与预期不符，未打补丁；"
+            "真机上仍可能出现双击退出提示",
+            flush=True,
+        )
         return False
 
     with open(path, "w", encoding="utf-8") as stream:
         stream.write(patched)
     print("[android_build] 已去掉启动类的「Click again to close the app」双击退出提示", flush=True)
+    return True
+
+
+#: 状态栏配色与键盘适配；全限定名，避免依赖启动类里已有的 import
+STATUS_BAR_CODE = """        // 状态栏与内容同色，避免上方出现一条黑色空带；键盘弹出时压缩窗口而不是盖住内容
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            getWindow().setStatusBarColor(0xFFF3F3F3);
+            if (android.os.Build.VERSION.SDK_INT >= 23) {
+                getWindow().getDecorView().setSystemUiVisibility(
+                    getWindow().getDecorView().getSystemUiVisibility()
+                    | android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            }
+        }
+        getWindow().setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+"""
+STATUS_BAR_MARK = "setStatusBarColor(0xFFF3F3F3)"
+
+
+def _restore_debug_keystore() -> bool:
+    """把仓库里那把固定 debug key 放到 AGP 会去找的所有位置。
+
+    AGP 的 debug 签名默认读 ``~/.android/debug.keystore``；CI 的 runner 每次全新，
+    文件不存在就随机生成一把，于是新包与手机上旧包签名不一致，只能先卸载。
+    这里无条件还原仓库自带的那一把，不再需要配置任何 Secret。
+    """
+    b64 = os.environ.get("ANDROID_DEBUG_KEYSTORE_B64", "").strip()
+    if not b64:
+        source = os.path.join(os.path.dirname(os.path.abspath(__file__)), KEYSTORE_B64_FILE)
+        if not os.path.isfile(source):
+            print(f"[android_build] ::error::找不到固定签名文件 {source}", flush=True)
+            return False
+        with open(source, encoding="ascii") as stream:
+            b64 = stream.read().strip()
+    try:
+        data = base64.b64decode(b64, validate=True)
+    except (ValueError, TypeError) as error:
+        print(f"[android_build] ::error::固定签名不是合法 base64：{error}", flush=True)
+        return False
+    if not data.startswith(b"\xfe\xed\xfe\xed"):  # JKS 文件头
+        print("[android_build] ::error::固定签名文件不是 JKS keystore", flush=True)
+        return False
+
+    # AndroidLocation 依次可能查这几个 .android 目录，都放一份最保险
+    android_dirs = [os.path.join(os.path.expanduser("~"), ".android")]
+    user_home = os.environ.get("ANDROID_USER_HOME")
+    sdk_home = os.environ.get("ANDROID_SDK_HOME")
+    if user_home:
+        android_dirs.append(user_home if user_home.endswith(".android") else os.path.join(user_home, ".android"))
+    if sdk_home:
+        android_dirs.append(os.path.join(sdk_home, ".android"))
+
+    written = []
+    for home in dict.fromkeys(android_dirs):
+        try:
+            os.makedirs(home, exist_ok=True)
+            path = os.path.join(home, "debug.keystore")
+            if os.path.isfile(path):
+                with open(path, "rb") as stream:
+                    if stream.read() == data:
+                        continue
+            with open(path, "wb") as stream:
+                stream.write(data)
+            os.chmod(path, 0o600)
+            written.append(path)
+        except OSError as error:
+            print(f"[android_build] ::warning::写 {home} 的 debug.keystore 失败：{error}", flush=True)
+    for path in written:
+        print(f"[android_build] 已还原固定 debug keystore：{path}", flush=True)
+    if not written:
+        print("[android_build] 固定 debug keystore 已就位，无需改动", flush=True)
+
+    # 打印指纹，方便和 adb / apksigner 的结果核对
+    path = os.path.join(android_dirs[0], "debug.keystore")
+    try:
+        output = subprocess.run(
+            ["keytool", "-list", "-v", "-keystore", path, "-storepass", "android",
+             "-alias", "androiddebugkey"],
+            capture_output=True, timeout=30,
+        ).stdout.decode("utf-8", errors="replace")
+        for line in output.splitlines():
+            if "SHA1" in line or "SHA-1" in line:
+                print(f"[android_build] 固定签名指纹 {line.strip()}", flush=True)
+                break
+    except (OSError, subprocess.SubprocessError):
+        pass  # 没装 keytool 不影响签名本身
+    return True
+
+
+def _patch_status_bar() -> bool:
+    """把状态栏染成应用底色，并强制键盘用 adjustResize。"""
+    try:
+        import pythonforandroid
+    except Exception as error:  # 补丁失败不能挡住构建
+        print(f"[android_build] 找不到 python-for-android，跳过状态栏补丁：{error}", flush=True)
+        return False
+
+    path = os.path.join(
+        os.path.dirname(pythonforandroid.__file__),
+        "bootstraps",
+        "qt",
+        "build",
+        "src",
+        "main",
+        "java",
+        "org",
+        "kivy",
+        "android",
+        "PythonActivity.java",
+    )
+    if not os.path.isfile(path):
+        print(f"[android_build] 没有找到 {path}，跳过状态栏补丁", flush=True)
+        return False
+
+    with open(path, encoding="utf-8") as stream:
+        source = stream.read()
+    if STATUS_BAR_MARK in source:
+        print("[android_build] 状态栏补丁已打过，跳过", flush=True)
+        return True
+
+    # 插在 super.onCreate(...) 之后，此时 getWindow() 已经可用
+    pattern = re.compile(r"(    public void onCreate\(Bundle savedInstanceState\) \{.*?super\.onCreate\([^;]*\);\n)", re.DOTALL)
+    patched, count = pattern.subn(lambda m: m.group(1) + STATUS_BAR_CODE, source, count=1)
+    if count != 1:
+        print("[android_build] ::warning::启动类 onCreate 结构与预期不符，未打状态栏补丁", flush=True)
+        return False
+
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write(patched)
+    print("[android_build] 已把状态栏设为应用底色，并启用 adjustResize", flush=True)
     return True
 
 
@@ -251,10 +396,15 @@ def _align_libcxx() -> bool:
 
 
 def main() -> None:
+    # 签名必须最先还原：buildozer / AGP 一旦先生成随机 key，后面再覆盖就晚了
+    if not _restore_debug_keystore():
+        print("[android_build] ::warning::固定签名没还原，这次的包可能无法覆盖安装", flush=True)
     if _patch_offline_build_tools():
         print("[android_build] 已禁用 sdkmanager 远端索引查询", flush=True)
     if not _patch_back_key_toast():
         print("[android_build] 返回键补丁没生效，应用层仍有兜底处理", flush=True)
+    if not _patch_status_bar():
+        print("[android_build] 状态栏补丁没生效，界面上方可能仍有黑条", flush=True)
     if not _align_libcxx():
         raise SystemExit(1)
 

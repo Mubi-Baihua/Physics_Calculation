@@ -13,10 +13,15 @@ from PySide6.QtWidgets import (
     QDialog,
     QDockWidget,
     QFrame,
+    QHBoxLayout,
+    QHeaderView,
     QInputDialog,
+    QLabel,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QScrollArea,
+    QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -67,8 +72,10 @@ HELP_TEXT = """<b>输入规则</b>
 <li>单位可省略，此时采用默认单位；大小写不敏感，<code>ma</code> 与 <code>MA</code> 均识别为 mA。</li>
 <li>全角与半角不做区分，<code>Ｕ＝６Ｖ，Ｒ＝４Ω</code> 与半角写法等价。</li>
 <li>上标可写作 <code>x^2</code> 或 <code>x²</code>；乘法用 <code>*</code>，除法用 <code>/</code>。</li>
-<li><b>根号</b>：<code>√2</code>、<code>√(3+4)</code>、<code>2√3</code> 都可以，也可以写 <code>sqrt(2)</code>。</li>
+<li><b>平方根</b>：<code>√8</code>、<code>√(3+4)</code>、<code>sqrt(8)</code> 都可以。</li>
+<li><b>立方根 / n 次根</b>：<b>根号后紧跟的数字是根指数</b>，例如 <code>9√3</code> 是 9 的立方根（³√9）、<code>8√3</code> = 2、<code>16√4</code> 是 16 的四次方根；<b>根号前用括号隔开表示倍数</b>，例如 <code>3(√9)</code> 是 3 倍根号 9，等于 9。</li>
 <li><b>三角函数</b>：<code>sin30</code>、<code>sin(30°)</code>、<code>cos60</code>、<code>tan45</code>，默认按「度」算；要按弧度写 <code>sin(0.5rad)</code>。空格、全角都会被忽略。</li>
+<li><b>精确形式统一写在「分数」列</b>：<code>√8</code> 显示 <code>2√2</code>、<code>sin45</code> 显示 <code>√2/2</code>、<code>9√3</code> 显示 <code>³√9</code>，也就是化简前/计算前的根式写法；数值列仍给小数。</li>
 <li><b>字母变量</b>：<code>x=1A,b=2A</code> 定义变量后，<code>x+b</code> 直接得 <code>3A</code>；也可在「常量与变量」面板里填写。</li>
 <li><b>常量</b>：重力系数 g 默认 <code>10N/kg</code>，在「常量与变量」面板中双击数值即可修改，输入里写 <code>g=9.8N/kg</code> 可临时覆盖。</li>
 <li>只写数值和单位时（例如 <code>2m</code>），程序按同一行其它已知量判断它属于哪个物理量；仍有多种可能时，在输入框下方列出相关的选项。</li>
@@ -76,7 +83,7 @@ HELP_TEXT = """<b>输入规则</b>
 </ul>
 <b>计算</b>：按回车键。<b>Ctrl+Shift+字母</b>（也认 Ctrl+Alt+字母）可将选中的结果赋给一个字母——字母变量一律小写，按下的快捷键是大写也会自动转成小写；该字母在输入中被引用时参与计算。
 <br><b>手机</b>：输入框下面有一排 <code>+ − × ÷ = ( ) √</code>，点一下插到光标处，不用在键盘里翻符号。
-<br><b>公式表 / 单位表</b>：双击或点「插入」填进输入框；<b>单击一条就直接复制</b>到剪贴板。
+<br><b>公式表 / 单位表</b>：<b>单击一条就直接复制</b>到剪贴板（也可点「复制」按钮），单击、双击都不会改动输入框；需要填进输入框请点「插入」。
 """
 
 
@@ -97,6 +104,7 @@ class MainWindow(QMainWindow):
         #: 用户为某个量选定的算式：symbol -> equation
         self.preferred: dict[str, str] = {}
         self._last_text = ""
+        self._settings_dialog: QDialog | None = None
         self._state_restored = False
         # 截图 / 测试时可以关掉「记住布局」
         self.remember_layout = os.environ.get("PHYSICS_CALC_NO_STATE") != "1"
@@ -133,7 +141,7 @@ class MainWindow(QMainWindow):
         self.unit_panel = UnitPanel()
         self.assign_panel = AssignPanel()
         # 手机端「设置」是独立的一页；桌面端把它装进对话框，内容完全一样
-        self.settings_page = SettingsPage()
+        self.settings_page = SettingsPage(show_open_dir=not self.mobile)
 
         if self.mobile:
             # 手机上每块面板都要能挤进窄屏，最小尺寸交给外层布局决定
@@ -160,13 +168,33 @@ class MainWindow(QMainWindow):
 
         self.formula_panel.reload()
         self.unit_panel.reload()
+        if self.mobile:
+            # reload() 会重设表头列宽，自适应要在它之后做
+            self._fit_mobile_tables()
         self._refresh_assignments()
 
     def _narrow_result_columns(self) -> None:
         """手机屏只有四百多 dp，「依据」之外的四列压窄，给算式留出空间。"""
         header = self.results_panel.tree.header()
+        header.setMinimumSectionSize(28)
+        self.results_panel.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         for column, width in ((0, 92), (1, 74), (2, 56), (3, 42)):
             self.results_panel.tree.setColumnWidth(column, width)
+
+    def _fit_mobile_tables(self) -> None:
+        """窄屏上所有表格都改成按可用宽度分配，不许把页面往右撑。"""
+        for tree in (self.formula_panel.tree,):
+            tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            header = tree.header()
+            header.setMinimumSectionSize(32)
+            for column in range(tree.columnCount()):
+                header.setSectionResizeMode(column, QHeaderView.Stretch)
+        table = self.unit_panel.table
+        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        header = table.horizontalHeader()
+        header.setMinimumSectionSize(32)
+        for column in range(table.columnCount()):
+            header.setSectionResizeMode(column, QHeaderView.Stretch)
 
     def _dock(self, panel: QWidget, title: str, name: str) -> QDockWidget:
         dock = QDockWidget(title, self)
@@ -228,20 +256,26 @@ class MainWindow(QMainWindow):
         area.setFrameShape(QFrame.NoFrame)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         area.viewport().setAutoFillBackground(False)
+        # 页面自身不能有最小宽度，否则长公式会把整个标签页向右撑出屏幕
+        area.setMinimumWidth(0)
+        page.setMinimumWidth(0)
         return area
 
     def _build_mobile_layout(self) -> None:
-        """手机：上面一个四页标签区，中间计算结果，底部输入框。
+        """手机：主界面三段式 + 一个铺满整屏的独立设置页。
 
-        没有任何可拖动的停靠面板——手指在窄屏上拖停靠条只会误操作。
+        两段界面放在 QStackedWidget 里：设置不是标签页、也不是对话框，
+        切过去时上下左右都是它自己，键盘也不会压在输入框上。
         """
         # 手机上没地方放菜单栏和状态栏，语法说明走输入框旁的按钮
         self.menuBar().hide()
         self.statusBar().hide()
 
-        central = QWidget()
-        self.setCentralWidget(central)
-        root = QVBoxLayout(central)
+        self.mobile_stack = QStackedWidget()
+        self.setCentralWidget(self.mobile_stack)
+
+        main_page = QWidget()
+        root = QVBoxLayout(main_page)
         root.setContentsMargins(6, 6, 6, 6)
         root.setSpacing(6)
 
@@ -258,18 +292,99 @@ class MainWindow(QMainWindow):
             (self.assign_panel, "常量变量"),
             (self.formula_panel, "公式"),
             (self.unit_panel, "单位"),
-            (self.settings_page, "设置"),
         ):
             self.mobile_tabs.addTab(self._scroll(panel), title)
-            if panel is self.settings_page:
-                self.settings_index = self.mobile_tabs.count() - 1
 
         root.addWidget(self.mobile_tabs, 3)
         root.addWidget(self.results_panel, 2)
         root.addWidget(self.input_panel, 0)
+        # 键盘弹出时输入框这一块（含快捷键那排）不能被压掉
+        self.input_panel.setMinimumHeight(self.input_panel.minimumSizeHint().height())
+        self.mobile_stack.addWidget(main_page)
+
+        # -- 独立设置页 ---------------------------------------------------
+        settings_host = QWidget()
+        settings_host.setObjectName("MobileSettings")
+        page_layout = QVBoxLayout(settings_host)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(0)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(8, 6, 8, 6)
+        back_button = QPushButton("‹ 返回")
+        back_button.setObjectName("Small")
+        back_button.clicked.connect(self.show_main_page)
+        bar.addWidget(back_button)
+        bar.addStretch(1)
+        title = QLabel("设置")
+        title.setObjectName("SectionTitle")
+        bar.addWidget(title)
+        bar.addStretch(1)
+        page_layout.addLayout(bar)
+        page_layout.addWidget(self._scroll(self.settings_page), 1)
+        self.mobile_stack.addWidget(settings_host)
 
         # 输入框贴着屏幕底部，键盘弹出时正好在键盘上方
         self.input_panel.edit.setFocus()
+        QTimer.singleShot(0, self._warm_up_mobile_pages)
+
+    def show_main_page(self) -> None:
+        """从设置页回到主界面。"""
+        if self.mobile and hasattr(self, "mobile_stack"):
+            self.mobile_stack.setCurrentIndex(0)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self.mobile:
+            self._apply_mobile_compact()
+
+    def _apply_mobile_compact(self) -> None:
+        """软键盘弹出后可用高度骤减：先让标签区让位，保证输入区整块可见。
+
+        快捷键 ``+ − × ÷ = ( ) √`` 和三个按钮都在输入区里，只要输入区不被压缩，
+        它们就不会「什么都不见」。
+        """
+        if not hasattr(self, "mobile_tabs"):
+            return
+        height = self.centralWidget().height() if self.centralWidget() else self.height()
+        compact = height < 600
+        if compact == getattr(self, "_mobile_compact", None):
+            return
+        self._mobile_compact = compact
+        self.mobile_tabs.setVisible(not compact)
+        self.mobile_tabs.setMinimumHeight(0 if compact else 150)
+
+    def _warm_up_mobile_pages(self) -> None:
+        """空闲时把每一页先显示一次，避免第一次切过去才排版、才读数据。
+
+        顺带解决窄屏的横向溢出：Qt 的 QTabWidget 会给「没显示过的页」默认 640px
+        宽，切过去之前一直是这个宽度，长内容就往右跑出屏幕。先过一遍让每页
+        都按真实视口宽度布局好，再切回首页。
+        """
+        current = self.mobile_tabs.currentIndex()
+        for index in range(self.mobile_tabs.count()):
+            self.mobile_tabs.setCurrentIndex(index)
+            QApplication.processEvents()
+            area = self.mobile_tabs.widget(index)
+            page = area.widget() if isinstance(area, QScrollArea) else area
+            if page is None:
+                continue
+            page.ensurePolished()
+            if page.layout() is not None:
+                page.layout().activate()
+            if page in (self.formula_panel, self.unit_panel):
+                # 离屏画一次：MathDelegate 的分数排版、表格行高都在这里算完
+                page.grab()
+        self.mobile_tabs.setCurrentIndex(current)
+        QApplication.processEvents()
+
+        self.mobile_stack.setCurrentIndex(1)
+        QApplication.processEvents()
+        self.settings_page.ensurePolished()
+        if self.settings_page.layout() is not None:
+            self.settings_page.layout().activate()
+        self.mobile_stack.setCurrentIndex(0)
+        QApplication.processEvents()
 
     def _apply_sizes(self) -> None:
         # 四栏横向分配，输入条只占底部一条
@@ -412,6 +527,9 @@ class MainWindow(QMainWindow):
         if QGuiApplication.inputMethod().isVisible():
             QGuiApplication.inputMethod().hide()
             self.input_panel.edit.clearFocus()
+            return
+        if self.mobile and self.mobile_stack.currentIndex() != 0:
+            self.show_main_page()
             return
         if self.mobile and self.mobile_tabs.currentIndex() != 0:
             self.mobile_tabs.setCurrentIndex(0)
@@ -683,6 +801,9 @@ class MainWindow(QMainWindow):
         save_library(library)
         self.formula_panel.reload()
         self.unit_panel.reload()
+        if self.mobile:
+            # reload() 会重设表头列宽，自适应要在它之后做
+            self._fit_mobile_tables()
         self._refresh_assignments()
         return True
 
@@ -800,18 +921,21 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def show_settings(self) -> None:
-        """设置：桌面弹出对话框，手机切到独立的「设置」页。"""
+        """设置：桌面是一个独立窗口，手机是铺满整屏的独立一页。"""
         if self.mobile:
-            # 手机上没有对话框这回事，直接把标签区切到设置页，顺手收起软键盘
-            self.mobile_tabs.setCurrentIndex(self.settings_index)
+            self.mobile_stack.setCurrentIndex(1)
             self.input_panel.edit.clearFocus()
-            self.settings_page.setFocus()
             return
-        dialog = SettingsDialog(self)
-        dialog.openDirRequested.connect(self.open_data_dir)
-        dialog.reloadRequested.connect(self.reload_data)
-        dialog.resetRequested.connect(self.reset_data)
-        dialog.exec()
+        if self._settings_dialog is None:
+            dialog = SettingsDialog(self)
+            dialog.setModal(False)  # 独立窗口，可以和主窗口同时操作
+            dialog.openDirRequested.connect(self.open_data_dir)
+            dialog.reloadRequested.connect(self.reload_data)
+            dialog.resetRequested.connect(self.reset_data)
+            self._settings_dialog = dialog
+        self._settings_dialog.show()
+        self._settings_dialog.raise_()
+        self._settings_dialog.activateWindow()
 
     # -- 窗口状态 ---------------------------------------------------------
     def _settings(self) -> QSettings:
@@ -844,8 +968,8 @@ class MainWindow(QMainWindow):
         """
         screen = self.screen() or QGuiApplication.primaryScreen()
         if QGuiApplication.platformName().lower().startswith(("android", "ios")):
-            if screen is not None:
-                self.setGeometry(screen.geometry())
+            # 交给系统按「可用区域」最大化。之前用 screen.geometry()（含状态栏）
+            # 再 setGeometry，会让窗口顶到状态栏后面，留一条黑色空带
             self.showMaximized()
             return
 

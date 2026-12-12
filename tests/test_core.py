@@ -247,7 +247,10 @@ def test_functions() -> None:
     check(value("√9") == "3", "√9 = 3")
     check(value("sqrt(16)") == "4", "sqrt(16) = 4")
     check(value("√(3+4)") == value("sqrt(3+4)"), "√ 与 sqrt 等价")
-    check(value("2√3").startswith("3.46"), "2√3 隐式乘法")
+    check(value("2√3").startswith("1.259"), "2√3 = 2 的立方根")
+    check(value("8√3") == "2", "8√3 = ∛8 = 2")
+    check(value("3(√9)") == "9", "括号表示 3 倍根号 9")
+    check(value("2(√3)").startswith("3.46"), "括号里的根号走隐式乘法")
     check(value("sin30") == "0.5", "sin30 按度算")
     check(value("sin(30°)") == "0.5", "sin(30°)")
     check(value("cos60") == "0.5", "cos60")
@@ -257,6 +260,16 @@ def test_functions() -> None:
 
     bad = run_command(parse_command("tan(90)"))
     check(bad.error is not None and "tan 90" in bad.error, "tan90 给出明确错误")
+
+    # 化简前/计算前的根式写法统一放在「分数」列
+    def exact(text: str) -> str:
+        rows = run_command(parse_command(text)).rows
+        return rows[0].fraction if rows else ""
+
+    check(exact("√8") == "2√2", "√8 的精确形式 2√2")
+    check(exact("sin45") == "√2/2", "sin45 的精确形式 √2/2")
+    check(exact("9√3") == "³√9", "立方根写成 ³√9")
+    check(exact("cos30") == "√3/2", "cos30 的精确形式 √3/2")
 
     # 三角函数进方程也一样：sin30 是常数
     lhs, rhs = parse_equation("F = m*sin30")

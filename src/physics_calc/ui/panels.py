@@ -70,6 +70,13 @@ def mono_font(size: int = 11, bold: bool = False) -> QFont:
     return font
 
 
+def _show_hint(label: QLabel, text: str) -> None:
+    """提示文字只显示一行摘要，完整内容放 tooltip，避免长公式把窄屏撑宽。"""
+    shown = text if len(text) <= 30 else text[:30] + "…"
+    label.setToolTip(text)
+    label.setText(shown)
+
+
 def _polish(widget: QWidget) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
@@ -355,6 +362,19 @@ class InputPanel(QWidget):
 COLUMNS = ["量", "数值", "分数", "单位", "依据"]
 
 
+def result_text(row: ResultRow, *, spaced: bool = False) -> str:
+    """把一行结果写成可复制的文本。
+
+    纯数值算式（``1+1``、``√2``）没有物理量符号，不能留下孤零零的 ``= 4``；
+    没有单位时也不该多出一个空格。
+    """
+    unit = f" {row.unit}" if row.unit else ""
+    value = f"{row.decimal}{unit}"
+    if not row.symbol:
+        return value
+    return f"{row.symbol} = {value}" if spaced else f"{row.symbol}={value}"
+
+
 class ResultsPanel(QWidget):
     choiceRequested = Signal(str, str)
 
@@ -378,6 +398,7 @@ class ResultsPanel(QWidget):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.tree, self._context_menu)  # 手机上长按等效于右键
+        self.tree.itemClicked.connect(self._copy_clicked)  # 单击一行即复制这一行
         self.tree.itemSelectionChanged.connect(self._update_hint)
 
         header = self.tree.header()
@@ -419,6 +440,11 @@ class ResultsPanel(QWidget):
         notebar_layout.setContentsMargins(8, 4, 8, 4)
         notebar_layout.setSpacing(2)
         notebar_layout.addWidget(self.notes)
+        self.hint = QLabel("")
+        self.hint.setObjectName("CopiedHint")
+        self.hint.setWordWrap(True)
+        self.hint.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        notebar_layout.addWidget(self.hint)
 
         notebar_layout.addWidget(self.warnings)
         layout.addWidget(self.notebar)
@@ -541,7 +567,7 @@ class ResultsPanel(QWidget):
             )
             item.setData(0, Qt.UserRole, row)
             item.setToolTip(4, row.detail or row.source)
-            item.setToolTip(1, f"{row.symbol} = {row.decimal} {row.unit}".strip())
+            item.setToolTip(1, result_text(row, spaced=True))
             for column in (1, 2):
                 item.setTextAlignment(column, Qt.AlignRight | Qt.AlignVCenter)
                 item.setFont(column, mono_font(11))
@@ -571,10 +597,21 @@ class ResultsPanel(QWidget):
         if row is None:
             return
         unit = f" {row.unit}" if row.unit else ""
-        text = f"{row.symbol} = {row.decimal}{unit}"
+        text = result_text(row, spaced=True)
         window = self.window()
         if hasattr(window, "statusBar"):
             window.statusBar().showMessage(text, 6000)
+
+    def _copy_clicked(self, item: QTreeWidgetItem, _column: int = 0) -> None:
+        """单击结果行就复制这一行，和公式表、单位表的操作一致。"""
+        row = item.data(0, Qt.UserRole)
+        if isinstance(row, ResultRow):
+            self._flash(result_text(row))
+
+    def _flash(self, text: str) -> None:
+        QGuiApplication.clipboard().setText(text)
+        _show_hint(self.hint, f"已复制 {text}")
+        QTimer.singleShot(2400, self.hint.clear)
 
     # -- 右键菜单 ---------------------------------------------------------
     def _context_menu(self, position) -> None:
@@ -588,7 +625,7 @@ class ResultsPanel(QWidget):
 
         menu = QMenu(self)
         copy_value = menu.addAction("复制数值")
-        copy_form = menu.addAction(f"复制「{row.symbol}={row.decimal}{row.unit}」")
+        copy_form = menu.addAction(f"复制「{result_text(row)}」")
         unit_menu = menu.addMenu("显示单位")
         unit_actions: dict[object, str] = {}
         units = get_library().units_of(row.dimension) if row.dimension else []
@@ -607,15 +644,17 @@ class ResultsPanel(QWidget):
             return
         if chosen is copy_value:
             QGuiApplication.clipboard().setText(f"{row.decimal} {row.unit}".strip())
+            self.hint.setText(f"已复制 {row.decimal} {row.unit}".strip())
+            QTimer.singleShot(2400, self.hint.clear)
         elif chosen is copy_form:
-            QGuiApplication.clipboard().setText(f"{row.symbol}={row.decimal}{row.unit}")
+            self._flash(result_text(row))
         elif chosen is assign:
             self._ask_assign()
         elif chosen is copy_all:
-            lines = [
-                f"{r.symbol} = {r.decimal} {r.unit}".strip() for r in self.rows
-            ]
+            lines = [result_text(r, spaced=True) for r in self.rows]
             QGuiApplication.clipboard().setText("\n".join(lines))
+            _show_hint(self.hint, f"已复制 {len(lines)} 行结果")
+            QTimer.singleShot(2400, self.hint.clear)
         elif chosen in unit_actions:
             self.change_unit(item, row, unit_actions[chosen])
 
@@ -959,7 +998,6 @@ class FormulaPanel(QWidget):
         self.tree.setColumnWidth(0, 240)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.Interactive)
-        self.tree.itemDoubleClicked.connect(self._insert)
         self.tree.itemClicked.connect(self._copy_item)
         self.tree.currentItemChanged.connect(lambda *_args: None)
         self.tree.setMinimumHeight(90)
@@ -991,6 +1029,8 @@ class FormulaPanel(QWidget):
         row.addStretch(1)
         self.hint = QLabel("")
         self.hint.setObjectName("CopiedHint")
+        self.hint.setWordWrap(True)
+        self.hint.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         row.addWidget(self.hint)
         layout.addLayout(row)
 
@@ -1028,11 +1068,6 @@ class FormulaPanel(QWidget):
                 visible = visible or show
             row.setHidden(bool(keyword) and not visible)
 
-    def _insert(self, item: QTreeWidgetItem, _column: int) -> None:
-        formula = item.data(0, Qt.UserRole)
-        if isinstance(formula, Formula):
-            self.insertRequested.emit(formula)
-
     def _copy_item(self, item: QTreeWidgetItem, _column: int = 0) -> None:
         """单击一条公式：直接把等式复制走。"""
         formula = item.data(0, Qt.UserRole)
@@ -1048,7 +1083,7 @@ class FormulaPanel(QWidget):
 
     def _flash(self, text: str) -> None:
         """在按钮行右侧闪一下复制结果，手机上没有状态栏也看得见。"""
-        self.hint.setText(text)
+        _show_hint(self.hint, text)
         QTimer.singleShot(2400, self.hint.clear)
 
     def _insert_current(self) -> None:
@@ -1145,7 +1180,6 @@ class UnitPanel(QWidget):
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.table, self._context_menu)  # 手机上长按等效于右键
-        self.table.doubleClicked.connect(self._insert_row)
         self.table.cellClicked.connect(self._copy_cell)
         layout.addWidget(self.table, 1)
 
@@ -1172,6 +1206,8 @@ class UnitPanel(QWidget):
         row.addStretch(1)
         self.hint = QLabel("")
         self.hint.setObjectName("CopiedHint")
+        self.hint.setWordWrap(True)
+        self.hint.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         row.addWidget(self.hint)
         layout.addLayout(row)
 
@@ -1252,11 +1288,6 @@ class UnitPanel(QWidget):
         if symbol:
             self.insertRequested.emit(symbol)
 
-    def _insert_row(self, index) -> None:
-        item = self.table.item(index.row(), 0)
-        if item is not None:
-            self.insertRequested.emit(item.text())
-
     def _copy_cell(self, row: int, column: int) -> None:
         """单击任意一格：复制这一格的内容。"""
         item = self.table.item(row, column)
@@ -1275,7 +1306,7 @@ class UnitPanel(QWidget):
 
     def _flash(self, text: str) -> None:
         """在按钮行右侧闪一下复制结果，手机上没有状态栏也看得见。"""
-        self.hint.setText(text)
+        _show_hint(self.hint, text)
         QTimer.singleShot(2400, self.hint.clear)
 
     def _delete_current(self) -> None:
@@ -1613,7 +1644,7 @@ class SettingsPage(QWidget):
     reloadRequested = Signal()
     resetRequested = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, show_open_dir: bool = True) -> None:
         super().__init__(parent)
         from .. import CREDITS, FEEDBACK_EMAIL, GITHUB_URL, PROJECT_URL, __version__
 
@@ -1680,6 +1711,9 @@ class SettingsPage(QWidget):
             ("重新加载", self.reloadRequested),
             ("用内置数据覆盖", self.resetRequested),
         ):
+            # 手机上进不了系统文件管理器，「打开目录」没有意义
+            if text == "打开目录" and not show_open_dir:
+                continue
             button = QPushButton(text)
             button.setObjectName("Small")
             button.clicked.connect(signal)

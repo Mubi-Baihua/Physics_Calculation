@@ -150,6 +150,22 @@ def call_value(name: str, value: Fraction, mode: str = "") -> Fraction:
     raise SolveError(f"不支持的函数 {name}")
 
 
+def root_value(base: Fraction, index: Fraction) -> Fraction:
+    """n 次根：``9√3`` 就是 9 的立方根，``√8`` 仍是平方根。"""
+    if index.denominator != 1 or index < 2 or index > 12:
+        raise SolveError("根指数必须是 2~12 的整数")
+    n = int(index)
+    if base < 0:
+        if n % 2 == 0:
+            raise SolveError("负数不能开偶次方根")
+        return -_snap((-float(base)) ** (1.0 / n))
+    if n == 2:
+        exact = exact_sqrt(base)
+        if exact is not None:
+            return exact
+    return _snap(float(base) ** (1.0 / n))
+
+
 class _Parser:
     def __init__(self, tokens: list[Token], source: str):
         self.tokens = tokens
@@ -246,7 +262,18 @@ class _Parser:
         kind, value = tok
         if kind == "num":
             self.pos += 1
-            return ("num", value)
+            node = ("num", value)
+            # 后缀根号：9√3 表示 9 的立方根（根指数紧跟在 √ 后面，默认 2）。
+            # 括号包住根号时（3(√9)）走的是隐式乘法，不会被这里吃掉。
+            tok2 = self.peek()
+            if tok2 is not None and tok2[0] == "id" and str(tok2[1]).lower() in ("sqrt", "root"):
+                self.pos += 1
+                if self.starts_atom() or self.peek_kind() == "(":
+                    index = self.parse_power()
+                else:
+                    index = ("num", Fraction(2))
+                return ("root", node, index)
+            return node
         if kind == "id":
             self.pos += 1
             name = str(value).lower()
@@ -302,6 +329,9 @@ def variables(node) -> list[str]:
             walk(n[2])
             walk(n[3])
         elif kind == "call":
+            walk(n[2])
+        elif kind == "root":
+            walk(n[1])
             walk(n[2])
 
     walk(node)
@@ -479,6 +509,12 @@ def to_rat(node, target: str, env: dict[str, Fraction]) -> Rat:
             raise SolveError(f"{name}() 的参数必须是常数")
         mode = node[3] if len(node) > 3 else ""
         return Rat.const(call_value(name, arg.const_value(), mode))
+    if kind == "root":
+        base = to_rat(node[1], target, env)
+        index = to_rat(node[2], target, env)
+        if not base.is_const() or not index.is_const():
+            raise SolveError("n 次根号里的数必须是常数")
+        return Rat.const(root_value(base.const_value(), index.const_value()))
     raise SolveError("无法处理的表达式")
 
 
@@ -592,6 +628,8 @@ def evaluate(node, env: dict[str, Fraction]):
         value = evaluate(node[2], env)
         mode = node[3] if len(node) > 3 else ""
         return call_value(name, Fraction(value), mode)
+    if kind == "root":
+        return root_value(Fraction(evaluate(node[1], env)), Fraction(evaluate(node[2], env)))
     raise SolveError("无法处理的表达式")
 
 
@@ -619,6 +657,11 @@ def node_text(node, parent_op: str | None = None, is_right: bool = False) -> str
         return f"(-{inner})" if parent_op else f"-{inner}"
     if kind == "call":
         return f"{node[1]}({node_text(node[2])})"
+    if kind == "root":
+        index = node[2]
+        power = int(Fraction(index[1])) if index[0] == "num" else 0
+        prefix = superscript(power) + "√" if 3 <= power <= 9 else "√"
+        return f"{prefix}({node_text(node[1])})"
     op = node[1]
     if op == "^":
         exponent = node[3]
