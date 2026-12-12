@@ -1020,24 +1020,45 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("已重新加载数据。", 5000)
 
     def import_data(self, name: str) -> None:
-        """从外部 JSON 导入 formulas/units/variables 中的一份。
+        """选一个外部 JSON 导入。手机上用非模态对话框，避免取消时卡死。
 
-        先做一次完整的库结构校验（把导入内容与另外两份现有数据组合起来），
-        确认不会把界面搞崩才写进用户数据目录，写完立即重载让面板生效。
+        安卓上 ``QFileDialog.getOpenFileName`` 是模态的嵌套事件循环，和系统的
+        文件选择器 Activity 冲突：点「取消」或右上角关闭时，嵌套循环退不出来，
+        整个界面就卡死。改成非模态 ``open()`` + 信号回调，取消只触发 rejected，
+        不会再卡。桌面端保留原来的模态写法，行为不变。
         """
         filename = storage.FILES[name]
         start = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
         if not start:
             start = str(storage.user_dir())
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            f"导入 {filename}",
-            start,
-            "JSON 文件 (*.json);;所有文件 (*)",
-        )
-        if not path:
+
+        if not is_mobile_platform():
+            path, _ = QFileDialog.getOpenFileName(
+                self, f"导入 {filename}", start, "JSON 文件 (*.json);;所有文件 (*)"
+            )
+            if path:
+                self._import_file(name, path)
             return
 
+        dialog = QFileDialog(self, f"导入 {filename}", start, "JSON 文件 (*.json);;所有文件 (*)")
+        dialog.setFileMode(QFileDialog.ExistingFile)
+        # 必须把对话框挂到 self 上保持引用：函数返回后局部变量会被回收，
+        # 信号就再也收不到，用户点了文件也没反应。
+        self._import_dialog = dialog
+        dialog.fileSelected.connect(lambda path, key=name: self._import_file(key, path))
+        dialog.finished.connect(self._release_import_dialog)
+        dialog.open()
+
+    def _release_import_dialog(self, *_args) -> None:
+        """文件对话框关闭后释放引用，让它能被回收。"""
+        dialog = getattr(self, "_import_dialog", None)
+        self._import_dialog = None
+        if dialog is not None:
+            dialog.deleteLater()
+
+    def _import_file(self, name: str, path: str) -> None:
+        """读文件、校验、确认、写盘、重载。选文件路径后统一走这里。"""
+        filename = storage.FILES[name]
         try:
             data = storage.read_external(path)
             # 结构校验：顶层对象之外的错误（缺字段、公式语法错等）在这里一次拦下

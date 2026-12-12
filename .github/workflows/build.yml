@@ -306,15 +306,32 @@ jobs:
       #   旧：PySide6-6.9.3-6.9.3-cp311-cp311-android_aarch64.whl
       #   新：pyside6-6.12.1-6.12.1-cp310-abi3-android_aarch64.whl
       # 所以大小写与 abi 标签都要放宽，只按 "-<版本>-" 精确锁定版本号。
+      - name: 缓存 Qt Android 轮子
+        id: cache-qt-wheels
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/qt-wheels
+          key: qt-wheels-${{ runner.os }}-${{ inputs.pyside_version }}-${{ env.ANDROID_PYTHON }}
+
       - name: 下载 Qt for Android 轮子
         run: |
           set -euo pipefail
           VER="${{ inputs.pyside_version }}"
           QT_BASE="https://download.qt.io/official_releases/QtForPython"
+          WHEEL_DIR="${RUNNER_TEMP}/qt-wheels"
+          mkdir -p "$WHEEL_DIR"
 
           pick() {
             local subdir="$1" prefix="$2"
-            local listing name
+            local listing name cached
+            # 缓存命中：直接用上次下载的同一版本轮子，省去每次几百 MB 的下载
+            cached="$(find "$WHEEL_DIR" -maxdepth 1 -type f \
+              -iname "${prefix}-${VER}-*-android_aarch64.whl" 2>/dev/null | head -n 1 || true)"
+            if [ -n "$cached" ]; then
+              echo "缓存命中：$(basename "$cached")（$(du -h "$cached" | cut -f1)）" >&2
+              echo "$cached"
+              return 0
+            fi
             listing="$(curl -fsSL "${QT_BASE}/${subdir}/")"
             # -i 只影响匹配，输出保留服务器上的原始文件名大小写
             name="$(printf '%s\n' "$listing" \
@@ -326,9 +343,9 @@ jobs:
               echo "$listing" | grep -oiE "[A-Za-z0-9_.+-]+android_aarch64\.whl" | sort -u >&2 || true
               exit 1
             fi
-            curl -fL --retry 3 -o "${RUNNER_TEMP}/${name}" "${QT_BASE}/${subdir}/${name}" >&2
-            echo "已下载 ${name}（$(du -h "${RUNNER_TEMP}/${name}" | cut -f1)）" >&2
-            echo "${RUNNER_TEMP}/${name}"
+            curl -fL --retry 3 -o "${WHEEL_DIR}/${name}" "${QT_BASE}/${subdir}/${name}" >&2
+            echo "已下载 ${name}（$(du -h "${WHEEL_DIR}/${name}" | cut -f1)）" >&2
+            echo "${WHEEL_DIR}/${name}"
           }
 
           PY="$(pick pyside6 PySide6)"
@@ -338,11 +355,25 @@ jobs:
             echo "SH_WHL=${SH}"
           } >> "$GITHUB_ENV"
 
+      # p4a 第一次构建要把 python3 / openssl / libffi / sqlite3 / Qt 等 recipe
+      # 全部编译一遍，通常占整次打包的一半以上时间。把这些中间产物缓存下来，
+      # 只要 PySide6 / NDK / Python 版本没变，后续构建直接复用，能省几十分钟。
+      - name: 缓存 p4a 构建产物与 NDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            build_android/.buildozer/android/platform/build-*
+            ~/.pyside6_android_deploy/android-ndk
+          key: p4a-${{ runner.os }}-py${{ env.ANDROID_PYTHON }}-${{ inputs.pyside_version }}-v1
+          restore-keys: |
+            p4a-${{ runner.os }}-py${{ env.ANDROID_PYTHON }}-${{ inputs.pyside_version }}-
+
       - name: 准备打包目录
         run: |
           set -euo pipefail
-          rm -rf build_android
+          # 只清源码副本，保留 .buildozer（p4a 编译缓存）供上面那条 cache 复用
           mkdir -p build_android
+          find build_android -mindepth 1 -maxdepth 1 ! -name '.buildozer' -exec rm -rf {} +
           # pyside6-android-deploy 要求入口文件就叫 main.py，并从该目录运行；
           # 整个目录会被打进 APK，所以包直接放在这里（内置 JSON 一并带上）。
           cp -r src/physics_calc build_android/physics_calc
@@ -628,7 +659,6 @@ jobs:
               base="$(basename "$apk")"
               arch="$(printf '%s' "$base" | grep -oE 'arm64-v8a|x86_64' | head -n 1 || true)"
               [ -n "$arch" ] || arch=android
-              cp "$apk" "release_android/${ANDROID_PACKAGE_NAME}-${APK_VERSION}-${arch}.apk"
 
               # libshiboken6 需要 std::__ndk1::__hash_memory，只有 NDK r30+ 的
               # libc++ 才导出；装包前先确认打进去的那份是对的，否则装上就闪退。
@@ -637,6 +667,13 @@ jobs:
               else
                 echo "::warning::${arch} 的 libc++_shared.so 缺少 __hash_memory，安装后会闪退"
               fi
+
+              # 去掉原生库的调试符号后，用同一把固定 key 重新签名，缩小体积；
+              # 脚本内部校验签名证书不变，失败则原样保留，覆盖安装不受影响。
+              python "$GITHUB_WORKSPACE/packaging/shrink_apk.py" "$apk" || \
+                echo "::warning::APK 瘦身跳过或失败，使用原始包"
+
+              cp "$apk" "release_android/${ANDROID_PACKAGE_NAME}-${APK_VERSION}-${arch}.apk"
             done
           fi
           ls -la release_android
