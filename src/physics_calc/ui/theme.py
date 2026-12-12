@@ -90,6 +90,24 @@ QLabel#Placeholder {{
 QLabel#Error {{
     color: {WARN};
 }}
+QLabel#SectionTitle {{
+    font-size: 11pt;
+    font-weight: 600;
+}}
+QLabel#MonoPath {{
+    color: {MUTED};
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 9pt;
+    padding: 4px 6px;
+    background: {SURFACE};
+    border: 1px solid {BORDER_SOFT};
+    border-radius: {RADIUS}px;
+}}
+QFrame#Divider {{
+    background: {BORDER_SOFT};
+    border: none;
+    max-height: 1px;
+}}
 
 /* -- 输入 ------------------------------------------------------------- */
 QLineEdit, QComboBox {{
@@ -172,12 +190,68 @@ QPushButton#Ghost:hover {{
     background: {ACCENT_SOFT};
     color: {ACCENT};
 }}
+QPushButton#Ghost:disabled {{
+    /* id 选择器压过 QPushButton:disabled，这里单独补一条，免得灰掉还带蓝 */
+    color: #9A9A9A;
+    background: transparent;
+}}
+QPushButton#Secondary {{
+    /* 和 Primary 同一套尺寸，只是描边样式——两个按钮看起来一样大 */
+    padding: 5px 20px;
+    font-weight: 600;
+}}
+QPushButton#Secondary:hover {{
+    background: {HOVER};
+    border-color: {BORDER_STRONG};
+}}
 QPushButton#Small {{
     padding: 3px 10px;
     min-height: 16px;
 }}
 QPushButton#Small:hover {{
     background: {HOVER};
+}}
+
+/* 手机输入框下面那排快捷符号 */
+QPushButton#Key {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: {RADIUS}px;
+    padding: 0;
+    min-width: 26px;
+    font-size: 12pt;
+    font-weight: 600;
+}}
+QPushButton#Key:hover {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+    color: {ACCENT};
+}}
+QPushButton#Key:pressed {{
+    background: {PRESSED};
+}}
+
+QTextBrowser#HelpView {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: {RADIUS}px;
+    padding: 8px 10px;
+}}
+
+/* -- 历史记录：灰底上浮着白色卡片 ------------------------------------- */
+QListWidget#HistoryList {{
+    background: transparent;
+    border: none;
+    padding: 0;
+}}
+QListWidget#HistoryList::item {{
+    padding: 0;
+    border: none;
+    background: transparent;
+}}
+QLabel#HistoryEmpty {{
+    color: #8A8A8A;
+    font-size: 9pt;
 }}
 
 /* -- 表格 / 列表 ------------------------------------------------------- */
@@ -332,6 +406,40 @@ QMainWindow::separator:hover {{
 }}
 QWidget#NoteBar {{
     background: transparent;
+}}
+/* 「这个量用哪条算式」的选择条：淡底 + 细边，压在结果表上方 */
+QWidget#ChoiceBar {{
+    background: {ALT};
+    border: 1px solid {BORDER_SOFT};
+    border-radius: {RADIUS}px;
+}}
+QWidget#ChoiceBar QLabel {{
+    color: {MUTED};
+    font-size: 9pt;
+}}
+QWidget#ChoiceBar QRadioButton {{
+    color: {TEXT};
+    font-size: 10pt;
+    spacing: 6px;
+}}
+
+/* -- 设置页 ----------------------------------------------------------- */
+QWidget#SettingsPage {{
+    background: {SURFACE};
+}}
+QLabel#SettingsKey {{
+    color: {TEXT};
+}}
+QLabel#Link {{
+    color: {ACCENT};
+}}
+QLabel#Link a {{
+    color: {ACCENT};
+    text-decoration: none;
+}}
+QLabel#CopiedHint {{
+    color: {OK};
+    font-size: 9pt;
 }}
 
 /* -- 滚动条 ----------------------------------------------------------- */

@@ -111,6 +111,8 @@ class ResultRow:
 
     def line(self) -> str:
         unit = f" {self.unit}" if self.unit else ""
+        if not self.symbol:  # 纯算式（√2、sin30）没有物理量符号，别写成「 = 4」
+            return f"{self.decimal}{unit}"
         return f"{self.symbol} = {self.decimal}{unit}"
 
 
@@ -214,7 +216,10 @@ class Outcome:
     error: str | None = None
     env: dict[str, Fraction] = field(default_factory=dict)
     #: 同一个量有多条算式可算时列在这里：symbol -> [(equation, pretty, 值), ...]
+    #: 顺序固定为公式库里的顺序，不随用户选择变化
     choices: dict[str, list[tuple[str, str, Fraction]]] = field(default_factory=dict)
+    #: 每个多算法量当前实际采用的是哪条算式：symbol -> equation
+    picks: dict[str, str] = field(default_factory=dict)
 
     def summary(self) -> str:
         if self.error:
@@ -281,6 +286,17 @@ def _literal(text: str, env: dict[str, Fraction] | None) -> Fraction | None:
         return _as_fraction(evaluate(parse_expression(text), env or {}))
     except Exception:  # noqa: BLE001
         return None
+
+
+def _why_not_expression(text: str, env: dict[str, Fraction] | None) -> str | None:
+    """算式算不出来时，把真正的理由（比如 tan 90° 没有定义）捞出来。"""
+    try:
+        evaluate(parse_expression(text), env or {})
+    except SolveError as exc:
+        return str(exc)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
 
 def _split_terms(text: str) -> list[tuple[int, str]]:
@@ -562,7 +578,7 @@ def _parse_clause(
             else:
                 command.expressions.append(clause)
             return True
-        command.error = f"未知的语法：「{clause}」。"
+        command.error = _why_not_expression(clause, env) or f"未知的语法：「{clause}」。"
         return False
     value, unit = parsed
     dimension = library.units[unit].dimension
@@ -1173,21 +1189,25 @@ def _run_calc(
     if command.targets and not notes:
         notes.append("已求出：" + "、".join(command.targets))
     choices: dict[str, list[tuple[str, str, Fraction]]] = {}
+    picks: dict[str, str] = {}
+    used_equations = {step.symbol: step.formula.equation for step in chain.steps}
     for symbol, options in chain.conflicts.items():
         if len(options) < 2:
             continue
         detail = "，".join(
             f"{pretty} 得 {format_decimal(value)}" for _eq, pretty, value in options
         )
-        picked = (preferred or {}).get(symbol)
-        current = next((item for item in options if item[0] == picked), options[0])
+        # 当前采用的是推导时真正用上的那条，选项本身仍是固定顺序
+        current_eq = used_equations.get(symbol) or (preferred or {}).get(symbol) or options[0][0]
+        current = next((item for item in options if item[0] == current_eq), options[0])
         warnings.append(
-            f"物理量 {symbol} 有多种算法：{detail}。当前采用 {current[1]}，可在下方选择。"
+            f"物理量 {symbol} 有多种算法：{detail}。当前采用 {current[1]}，可在上方选择。"
         )
         for row in rows:
             if row.symbol == symbol:
                 row.detail = (row.detail + "\n" if row.detail else "") + "其他算法：" + detail
         choices[symbol] = list(options)
+        picks[symbol] = current[0]
     if not chain.steps and not notes and not command.expressions:
         notes.append("当前已知量不足以推导出其他物理量。")
     return Outcome(
@@ -1198,6 +1218,7 @@ def _run_calc(
         warnings=warnings,
         env=chain.env,
         choices=choices,
+        picks=picks,
     )
 
 

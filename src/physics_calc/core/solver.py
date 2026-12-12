@@ -90,9 +90,9 @@ def solve_chain(
                 root = solve_formula(formula, target, env)
             except SolveError:
                 continue
-            others = _alternatives(target, formula, root.value, env, formulas)
-            if others:
-                conflicts[target] = [(formula.equation, formula.pretty, root.value)] + others
+            options = _conflict_options(target, formula, root.value, env, formulas)
+            if len(options) > 1:
+                conflicts[target] = options
             env[target] = root.value
             givens = [s for s in formula.symbols if s != target]
             steps.append(Step(target, root, formula, givens))
@@ -104,11 +104,23 @@ def solve_chain(
     return ChainResult(known=dict(known), env=env, steps=steps, conflicts=conflicts)
 
 
-def _alternatives(target: str, used: Formula, value: Fraction, env, formulas) -> list:
-    """别的公式也能算出 target，但结果不同 —— 说明物理模型有歧义。"""
-    others: list[tuple[str, str, Fraction]] = []
+def _conflict_options(target: str, used: Formula, value: Fraction, env, formulas) -> list:
+    """列出能算出 target 的候选算式，顺序固定为公式库里的顺序。
+
+    这里刻意不把「当前采用」的那条排到第一位：用户每点一次选项界面都会重算，
+    如果顺序随选择变化，选项就会在列表里跳来跳去。
+    """
+    options: list[tuple[str, str, Fraction]] = []
+    seen = {used.equation}
+    placed = False
     for formula in formulas:
-        if formula is used or formula.equation == used.equation:
+        if formula.equation == used.equation:
+            # 用到的这条按它在公式库中的位置插入，值直接用刚解出来的
+            if not placed:
+                options.append((used.equation, used.pretty, value))
+                placed = True
+            continue
+        if formula.equation in seen:
             continue
         missing = [s for s in formula.symbols if s not in env]
         if missing != [target]:
@@ -117,9 +129,13 @@ def _alternatives(target: str, used: Formula, value: Fraction, env, formulas) ->
             root = solve_formula(formula, target, env)
         except SolveError:
             continue
-        if root.value != value:
-            others.append((formula.equation, formula.pretty, root.value))
-    return others
+        if root.value == value:
+            continue  # 结果一样就不算另一种算法
+        seen.add(formula.equation)
+        options.append((formula.equation, formula.pretty, root.value))
+    if not placed:
+        options.insert(0, (used.equation, used.pretty, value))
+    return options
 
 
 def possible_next(known: dict[str, Fraction]) -> list[tuple[Formula, str]]:

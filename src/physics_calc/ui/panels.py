@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import copy
+import time
+from dataclasses import dataclass
+from datetime import datetime
 from fractions import Fraction
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtCore import QEvent, QRectF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QCheckBox,
     QSizePolicy,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -23,14 +29,19 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QRadioButton,
+    QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
+    QTextBrowser,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from ..core import storage
 from ..core.command import (
     Assignment,
     Outcome,
@@ -47,6 +58,10 @@ from .mathrender import MathDelegate
 # ---------------------------------------------------------------------------
 # 小工具
 # ---------------------------------------------------------------------------
+#: 手机输入框下方的快捷键：键盘上不好找的符号，点一下插到光标处
+QUICK_KEYS = ("+", "−", "×", "÷", "=", "(", ")", "√")
+
+
 def mono_font(size: int = 11, bold: bool = False) -> QFont:
     font = QFont()
     font.setFamilies(["Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Courier New"])
@@ -58,6 +73,27 @@ def mono_font(size: int = 11, bold: bool = False) -> QFont:
 def _polish(widget: QWidget) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
+
+
+def fit_dialog(dialog: QDialog, preferred_width: int = 460) -> None:
+    """把对话框压进屏幕可用区域，宽屏上仍是原来的样子。
+
+    手机上「新增公式」「新增单位」这类表单原来写死 420/360 的最小宽度，
+    比 360~411dp 的屏幕还宽，弹出来左右两边直接被切掉、按钮点不到。
+    这里同时按屏幕和父窗口（桌面上预览手机界面时父窗口很窄）收窄，
+    表单行挤不下会自动变成「标签在上、输入框在下」。
+    """
+    screen = dialog.screen() or QGuiApplication.primaryScreen()
+    limit = preferred_width
+    if screen is not None:
+        limit = min(limit, screen.availableGeometry().width() - 32)
+    parent = dialog.parentWidget()
+    if parent is not None and parent.isVisible():
+        limit = min(limit, parent.width() - 20)
+    limit = max(260, limit)
+    dialog.setMinimumWidth(min(dialog.minimumWidth(), limit))
+    dialog.setMaximumWidth(limit)
+    dialog.resize(limit, max(140, dialog.sizeHint().height()))
 
 
 def _right(text: str) -> QTableWidgetItem:
@@ -74,6 +110,7 @@ def _right(text: str) -> QTableWidgetItem:
 class InputPanel(QWidget):
     submitted = Signal(str)
     helpRequested = Signal()
+    settingsRequested = Signal()
     choiceChanged = Signal(int, str)
 
     def __init__(self, parent: QWidget | None = None):
@@ -117,19 +154,42 @@ class InputPanel(QWidget):
         choice_row.addWidget(self.choice_host, 0)
         layout.addLayout(choice_row)
 
+        # 手机键盘上的符号不好找，在输入框下面给一排快捷键
+        self.keypad = QWidget()
+        keypad_row = QHBoxLayout(self.keypad)
+        keypad_row.setContentsMargins(0, 0, 0, 0)
+        keypad_row.setSpacing(4)
+        for key in QUICK_KEYS:
+            button = QPushButton(key)
+            button.setObjectName("Key")
+            button.setMinimumHeight(40)
+            button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            # 不抢输入框的焦点，否则手机上键盘会收回去
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(lambda _checked=False, text=key: self.insert_text(text))
+            keypad_row.addWidget(button)
+        self.keypad.hide()
+        layout.addWidget(self.keypad)
+
         row = QHBoxLayout()
-        row.setSpacing(6)
+        row.setSpacing(8)
         self.run_button = QPushButton("计算")
         self.run_button.setObjectName("Primary")
         self.run_button.clicked.connect(self.submit)
         row.addWidget(self.run_button)
         self.help_button = QPushButton("语法")
-        self.help_button.setObjectName("Small")
+        # 与「计算」用同一套内边距，两个按钮的字号、高度一致
+        self.help_button.setObjectName("Secondary")
         self.help_button.clicked.connect(self.helpRequested)
         row.addWidget(self.help_button)
+        self.settings_button = QPushButton("设置")
+        self.settings_button.setObjectName("Secondary")
+        self.settings_button.clicked.connect(self.settingsRequested)
+        row.addWidget(self.settings_button)
         row.addStretch(1)
         layout.addLayout(row)
         layout.addStretch(1)
+        self.button_row = row
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -148,6 +208,31 @@ class InputPanel(QWidget):
         if focus:
             self.edit.setFocus()
         self.edit.setCursorPosition(len(text))
+
+    def insert_text(self, text: str) -> None:
+        """在光标处插入一段文字（手机快捷键用）。"""
+        edit = self.edit
+        position = edit.cursorPosition()
+        current = edit.text()
+        edit.setText(current[:position] + text + current[position:])
+        edit.setCursorPosition(position + len(text))
+        edit.setFocus()
+
+    def set_touch_mode(self, enabled: bool = True) -> None:
+        """手机上把「计算」「语法」做成同样大小，并且够手指点。"""
+        # 点击后才显形：桌面版界面里不占地方，手机上一眼能点到
+        self.keypad.setVisible(enabled)
+        for button in (self.run_button, self.help_button, self.settings_button):
+            button.setMinimumHeight(44 if enabled else 22)
+            button.setSizePolicy(
+                QSizePolicy.Expanding if enabled else QSizePolicy.Minimum,
+                QSizePolicy.Fixed,
+            )
+        if enabled:
+            # 三个按钮等分整行，尾部那根弹簧不再占位
+            for index in range(3):
+                self.button_row.setStretch(index, 1)
+            self.button_row.setStretch(3, 0)
 
     def set_ambiguities(self, items) -> None:
         """只有数值和单位时，让用户确认它属于哪个物理量。"""
@@ -335,25 +420,27 @@ class ResultsPanel(QWidget):
         notebar_layout.setSpacing(2)
         notebar_layout.addWidget(self.notes)
 
-        # 同一物理量有多条算式时，在这里选用哪一条
-        self.choice_host = QWidget()
-        self.choice_layout = QVBoxLayout(self.choice_host)
-        self.choice_layout.setContentsMargins(0, 0, 0, 0)
-        self.choice_layout.setSpacing(2)
-        self.choice_host.hide()
-        notebar_layout.addWidget(self.choice_host)
-
         notebar_layout.addWidget(self.warnings)
         layout.addWidget(self.notebar)
         self.tree.hide()
 
+        # 同一物理量有多条算式时，选项放在结果表「上方」：
+        # 先决定用哪条算式，再看算出来的表，视线不用往下跑
+        self.choice_host = QWidget(self)
+        self.choice_host.setObjectName("ChoiceBar")
+        self.choice_layout = QVBoxLayout(self.choice_host)
+        self.choice_layout.setContentsMargins(10, 7, 10, 7)
+        self.choice_layout.setSpacing(3)
+        self.choice_host.hide()
+        layout.insertWidget(0, self.choice_host)
+
     # -- 显示 -------------------------------------------------------------
-    def show_outcome(self, outcome: Outcome) -> None:
+    def show_outcome(self, outcome: Outcome, *, origin: str = "") -> None:
         self.rows = list(outcome.rows)
         self.tree.clear()
         if outcome.error:
             self._show_placeholder(outcome.error, error=True)
-            self.notes.setText("")
+            self.notes.setText(origin)
             self.warnings.setText("")
             self.warnings.setVisible(False)
             self.set_formula_choices({})
@@ -369,12 +456,23 @@ class ResultsPanel(QWidget):
         self.warnings.setText(warnings)
         self.warnings.setToolTip(warnings)
         self.warnings.setVisible(bool(warnings))
-        # 一切正常就只显示「正常」，详细推导放在提示里
-        self.notes.setText("" if warnings else ("正常" if self.rows else ""))
-        self.set_formula_choices(outcome.choices)
+        # 一切正常就只显示「正常」，详细推导放在提示里；从历史里翻出来的写明来源
+        self.notes.setText(
+            origin or ("" if warnings else ("正常" if self.rows else ""))
+        )
+        self.set_formula_choices(outcome.choices, outcome.picks)
 
-    def set_formula_choices(self, choices: dict[str, list[tuple[str, str, Fraction]]]) -> None:
-        """为「一个量、多条算式」的情形给出单选按钮。"""
+    def set_formula_choices(
+        self,
+        choices: dict[str, list[tuple[str, str, Fraction]]],
+        picks: dict[str, str] | None = None,
+    ) -> None:
+        """为「一个量、多条算式」的情形给出单选按钮。
+
+        ``choices`` 的顺序由公式库决定，固定不变；``picks`` 只用来勾选当前采用的那条，
+        这样点了哪个选项，选项也不会在列表里换位置。
+        """
+        picks = picks or {}
         while self.choice_layout.count():
             item = self.choice_layout.takeAt(0)
             widget = item.widget()
@@ -391,9 +489,17 @@ class ResultsPanel(QWidget):
             column.setSpacing(2)
             column.addWidget(QLabel(f"{symbol} 使用"))
             group = QButtonGroup(block)
+            picked = picks.get(symbol)
+            # 勾当前采用的那条；找不到就退回第一条。setChecked 必须在连信号之前，
+            # 否则重建界面时会误发一次 choiceRequested，触发多余的重算
+            checked_index = 0
+            for index, (equation, _pretty, _value) in enumerate(options):
+                if picked and equation == picked:
+                    checked_index = index
+                    break
             for index, (equation, pretty, _value) in enumerate(options):
                 button = QRadioButton(pretty)
-                button.setChecked(index == 0)
+                button.setChecked(index == checked_index)
                 button.setMinimumWidth(button.sizeHint().width())
                 button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
                 button.toggled.connect(
@@ -482,7 +588,6 @@ class ResultsPanel(QWidget):
 
         menu = QMenu(self)
         copy_value = menu.addAction("复制数值")
-        copy_line = menu.addAction(f"复制「{row.symbol} = {row.decimal} {row.unit}」".replace("  ", " "))
         copy_form = menu.addAction(f"复制「{row.symbol}={row.decimal}{row.unit}」")
         unit_menu = menu.addMenu("显示单位")
         unit_actions: dict[object, str] = {}
@@ -502,8 +607,6 @@ class ResultsPanel(QWidget):
             return
         if chosen is copy_value:
             QGuiApplication.clipboard().setText(f"{row.decimal} {row.unit}".strip())
-        elif chosen is copy_line:
-            QGuiApplication.clipboard().setText(f"{row.symbol} = {row.decimal} {row.unit}".strip())
         elif chosen is copy_form:
             QGuiApplication.clipboard().setText(f"{row.symbol}={row.decimal}{row.unit}")
         elif chosen is assign:
@@ -538,78 +641,285 @@ class ResultsPanel(QWidget):
 # ---------------------------------------------------------------------------
 # 历史记录
 # ---------------------------------------------------------------------------
+@dataclass
+class HistoryEntry:
+    """一条历史：原始输入、结果摘要、时间，以及当时算出来的结果快照。
+
+    快照留着点击时「同步显示」用：不用重算，看到的就是当初那一次的结果，
+    即使用户后来改过常量或变量也不会对不上。
+    """
+
+    text: str
+    summary: str
+    ok: bool = True
+    stamp: str = ""
+    outcome: Outcome | None = None
+
+
+class HistoryDelegate(QStyledItemDelegate):
+    """把每条历史画成一张卡片：上行算式、下行结果、右上角时间。
+
+    用自绘而不是 setItemWidget，是为了 200 条历史也只要一次绘制，
+    手机上滚动时不会一卡一卡的。
+    """
+
+    ROW_HEIGHT = 54
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.text_font = mono_font(10)
+        self.summary_font = QFont()
+        self.summary_font.setPointSize(9)
+        self.time_font = QFont()
+        self.time_font.setPointSize(8)
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802
+        return QSize(0, self.ROW_HEIGHT)
+
+    def paint(self, painter: QPainter, option, index) -> None:  # noqa: N802
+        entry = index.data(Qt.UserRole)
+        if not isinstance(entry, HistoryEntry):
+            super().paint(painter, option, index)
+            return
+
+        selected = bool(option.state & QStyle.State_Selected)
+        hovered = bool(option.state & QStyle.State_MouseOver)
+        rect = QRectF(option.rect.adjusted(3, 2, -3, -3))
+
+        if selected:
+            fill, border = QColor(theme.ACCENT_SOFT), QColor(theme.ACCENT)
+        elif not entry.ok:
+            fill, border = QColor(theme.WARN_SOFT), QColor(theme.WARN)
+        elif hovered:
+            fill, border = QColor(theme.HOVER), QColor(theme.BORDER)
+        else:
+            fill, border = QColor(theme.SURFACE), QColor(theme.BORDER_SOFT)
+
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(QPen(border, 1))
+        painter.setBrush(fill)
+        radius = theme.RADIUS_CARD
+        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
+        left = rect.left() + 12
+        right = rect.right() - 10
+        top = rect.top() + 7
+
+        stamp_width = 0.0
+        if entry.stamp:
+            stamp_metrics = QFontMetricsF(self.time_font)
+            stamp_width = stamp_metrics.horizontalAdvance(entry.stamp)
+            painter.setFont(self.time_font)
+            painter.setPen(QColor(theme.MUTED))
+            painter.drawText(
+                QRectF(right - stamp_width - 2, top, stamp_width + 2, stamp_metrics.height()),
+                Qt.AlignRight | Qt.AlignVCenter,
+                entry.stamp,
+            )
+
+        # 上行：算式
+        text_metrics = QFontMetricsF(self.text_font)
+        width = max(24.0, right - left - (stamp_width + 10 if stamp_width else 0.0))
+        painter.setFont(self.text_font)
+        painter.setPen(QColor(theme.TEXT))
+        painter.drawText(
+            QRectF(left, top, width, text_metrics.height()),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            text_metrics.elidedText(entry.text, Qt.ElideRight, width),
+        )
+
+        # 下行：结果摘要
+        summary_metrics = QFontMetricsF(self.summary_font)
+        width = max(24.0, right - left)
+        painter.setFont(self.summary_font)
+        painter.setPen(QColor(theme.WARN if not entry.ok else theme.MUTED))
+        painter.drawText(
+            QRectF(
+                left,
+                top + text_metrics.height() + 2,
+                width,
+                summary_metrics.height(),
+            ),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            summary_metrics.elidedText(entry.summary, Qt.ElideRight, width),
+        )
+        painter.restore()
+
+
 class HistoryPanel(QWidget):
+    """历史记录。
+
+    单击只把这条的结果显示到「计算」面板（不重算、不改输入框内容以外的东西），
+    双击才是「填入输入框并重新计算」。
+    """
+
     replay = Signal(str)
+    previewRequested = Signal(object)  # HistoryEntry
+
+    LIMIT = 200
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.items: list[str] = []
+        self.entries: list[HistoryEntry] = []
+        self._last_activate = 0.0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
 
         self.list = QListWidget()
-        self.list.setWordWrap(True)
-        self.list.setAlternatingRowColors(True)
-        self.list.itemDoubleClicked.connect(self._replay)
-        self.list.itemActivated.connect(self._replay)
+        self.list.setObjectName("HistoryList")
+        self.list.setUniformItemSizes(True)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.list.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.list.setMouseTracking(True)
+        self.list.viewport().setAttribute(Qt.WA_Hover, True)
+        self.list.setItemDelegate(HistoryDelegate(self.list))
+        self.list.itemClicked.connect(self._on_clicked)
+        self.list.itemDoubleClicked.connect(self._on_activated)
+        self.list.itemActivated.connect(self._on_activated)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.list, self._context_menu)  # 手机上长按等效于右键
-        layout.addWidget(self.list, 1)
+
+        self.empty = QLabel("还没有计算记录\n算一次就会出现在这里")
+        self.empty.setObjectName("HistoryEmpty")
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignCenter)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.list)
+        self.stack.addWidget(self.empty)
+        layout.addWidget(self.stack, 1)
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        clear_button = QPushButton("清空")
-        clear_button.setObjectName("Small")
-        clear_button.clicked.connect(self.clear)
-        row.addWidget(clear_button)
+        self.hint = QLabel("")
+        self.hint.setObjectName("Section")
+        row.addWidget(self.hint)
         row.addStretch(1)
+        self.clear_button = QPushButton("清空")
+        self.clear_button.setObjectName("Ghost")
+        self.clear_button.clicked.connect(self.clear)
+        row.addWidget(self.clear_button)
         layout.addLayout(row)
 
-    def add(self, text: str, summary: str, *, ok: bool = True) -> None:
-        if not ok:
+        self._refresh_state()
+
+    # -- 数据 -------------------------------------------------------------
+    def add(
+        self,
+        text: str,
+        summary: str,
+        *,
+        ok: bool = True,
+        outcome: Outcome | None = None,
+    ) -> None:
+        text = text.strip()
+        if not text:
             return
+        # 重复的算式挪到最前面，不重复占位
         if text in self.items:
             index = self.items.index(text)
             self.items.pop(index)
+            self.entries.pop(index)
             self.list.takeItem(index)
+
+        entry = HistoryEntry(
+            text=text,
+            summary=summary,
+            ok=ok,
+            stamp=datetime.now().strftime("%H:%M"),
+            outcome=copy.deepcopy(outcome) if outcome is not None else None,
+        )
         self.items.insert(0, text)
-        label = text if not summary else f"{text}    {summary}"
-        item = QListWidgetItem(label)
-        item.setData(Qt.UserRole, text)
-        item.setToolTip(summary)
-        if not ok:
-            item.setForeground(Qt.gray)
+        self.entries.insert(0, entry)
+        item = QListWidgetItem()
+        item.setData(Qt.UserRole, entry)
+        item.setToolTip(f"{text}\n{summary}".strip())
         self.list.insertItem(0, item)
-        while self.list.count() > 200:
+
+        while self.list.count() > self.LIMIT:
             self.list.takeItem(self.list.count() - 1)
-        self.items = self.items[:200]
+            self.items.pop()
+            self.entries.pop()
+        # 新记录对应「计算」面板里刚显示的结果，选中它，高亮不会停在相邻的旧卡片上
+        self.list.setCurrentItem(item)
+        self._refresh_state()
 
     def clear(self) -> None:
         self.items.clear()
+        self.entries.clear()
         self.list.clear()
+        self._refresh_state()
+
+    def _refresh_state(self) -> None:
+        count = len(self.entries)
+        self.stack.setCurrentWidget(self.list if count else self.empty)
+        self.hint.setText(f"共 {count} 条 · 单击查看" if count else "")
+        self.clear_button.setEnabled(bool(count))
+
+    def _remove(self, item: QListWidgetItem) -> None:
+        index = self.list.row(item)
+        if index < 0:
+            return
+        self.list.takeItem(index)
+        self.items.pop(index)
+        self.entries.pop(index)
+        self._refresh_state()
+
+    # -- 交互 -------------------------------------------------------------
+    def _on_clicked(self, item: QListWidgetItem) -> None:
+        entry = item.data(Qt.UserRole)
+        if isinstance(entry, HistoryEntry):
+            self.previewRequested.emit(copy.deepcopy(entry))
+
+    def _on_activated(self, item: QListWidgetItem) -> None:
+        # 双击在部分平台上会同时触发 doubleClicked 与 activated，这里去一次重
+        now = time.monotonic()
+        if now - self._last_activate < 0.4:
+            return
+        self._last_activate = now
+        self._replay(item)
 
     def _replay(self, item: QListWidgetItem) -> None:
-        text = item.data(Qt.UserRole)
+        entry = item.data(Qt.UserRole)
+        text = entry.text if isinstance(entry, HistoryEntry) else ""
         if text:
             self.replay.emit(str(text))
 
     def _context_menu(self, position) -> None:
         item = self.list.itemAt(position)
+        entry = item.data(Qt.UserRole) if item is not None else None
         menu = QMenu(self)
-        fill = menu.addAction("填入输入框")
-        copy = menu.addAction("复制")
+        show = menu.addAction("在计算面板显示")
+        fill = menu.addAction("填入输入框并重算")
         menu.addSeparator()
+        copy_text = menu.addAction("复制算式")
+        copy_result = menu.addAction("复制结果")
+        menu.addSeparator()
+        remove = menu.addAction("删除这条")
         clear = menu.addAction("清空历史")
+        for action in (show, fill, copy_text, copy_result, remove):
+            action.setEnabled(isinstance(entry, HistoryEntry))
         chosen = menu.exec(self.list.viewport().mapToGlobal(position))
-        if chosen is None:
+        if chosen is None or not isinstance(entry, HistoryEntry):
+            if chosen is clear:
+                self.clear()
             return
-        if chosen is fill and item is not None:
+        if chosen is show:
+            self.previewRequested.emit(copy.deepcopy(entry))
+        elif chosen is fill:
             self._replay(item)
-        elif chosen is copy and item is not None:
-            QGuiApplication.clipboard().setText(str(item.data(Qt.UserRole) or item.text()))
+        elif chosen is copy_text:
+            QGuiApplication.clipboard().setText(entry.text)
+        elif chosen is copy_result:
+            QGuiApplication.clipboard().setText(entry.summary)
+        elif chosen is remove:
+            self._remove(item)
         elif chosen is clear:
             self.clear()
 
@@ -622,6 +932,8 @@ class FormulaPanel(QWidget):
     insertRequested = Signal(object)
     addRequested = Signal()
     deleteRequested = Signal(object)
+    #: 单击公式就把等式复制到剪贴板（不用先点「插入」再自己复制）
+    copied = Signal(str)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -648,6 +960,7 @@ class FormulaPanel(QWidget):
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.Interactive)
         self.tree.itemDoubleClicked.connect(self._insert)
+        self.tree.itemClicked.connect(self._copy_item)
         self.tree.currentItemChanged.connect(lambda *_args: None)
         self.tree.setMinimumHeight(90)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -659,8 +972,14 @@ class FormulaPanel(QWidget):
         row.setSpacing(6)
         insert_button = QPushButton("插入")
         insert_button.setObjectName("Small")
+        insert_button.setToolTip("把选中的公式填进输入框")
         insert_button.clicked.connect(self._insert_current)
         row.addWidget(insert_button)
+        copy_button = QPushButton("复制")
+        copy_button.setObjectName("Small")
+        copy_button.setToolTip("复制选中的公式等式")
+        copy_button.clicked.connect(self._copy_current)
+        row.addWidget(copy_button)
         add_button = QPushButton("新增")
         add_button.setObjectName("Small")
         add_button.clicked.connect(self.addRequested)
@@ -670,6 +989,9 @@ class FormulaPanel(QWidget):
         delete_button.clicked.connect(self._delete_current)
         row.addWidget(delete_button)
         row.addStretch(1)
+        self.hint = QLabel("")
+        self.hint.setObjectName("CopiedHint")
+        row.addWidget(self.hint)
         layout.addLayout(row)
 
     def reload(self) -> None:
@@ -711,6 +1033,24 @@ class FormulaPanel(QWidget):
         if isinstance(formula, Formula):
             self.insertRequested.emit(formula)
 
+    def _copy_item(self, item: QTreeWidgetItem, _column: int = 0) -> None:
+        """单击一条公式：直接把等式复制走。"""
+        formula = item.data(0, Qt.UserRole)
+        if isinstance(formula, Formula):
+            self.copied.emit(formula.equation)
+            self._flash(f"已复制 {formula.equation}")
+
+    def _copy_current(self) -> None:
+        """「复制」按钮：复制当前选中的那条公式。"""
+        item = self.tree.currentItem()
+        if item is not None:
+            self._copy_item(item)
+
+    def _flash(self, text: str) -> None:
+        """在按钮行右侧闪一下复制结果，手机上没有状态栏也看得见。"""
+        self.hint.setText(text)
+        QTimer.singleShot(2400, self.hint.clear)
+
     def _insert_current(self) -> None:
         item = self.tree.currentItem()
         formula = item.data(0, Qt.UserRole) if item is not None else None
@@ -732,7 +1072,7 @@ class FormulaPanel(QWidget):
         menu = QMenu(self)
         insert = menu.addAction("插入公式")
         use = menu.addAction("只填求解目标")
-        copy = menu.addAction("复制公式")
+        copy = menu.addAction("复制等式")
         menu.addSeparator()
         add = menu.addAction("新增公式…")
         remove = menu.addAction("删除这条公式")
@@ -748,7 +1088,7 @@ class FormulaPanel(QWidget):
         elif chosen is use and isinstance(formula, Formula):
             self.formulaPicked.emit(formula)
         elif chosen is copy and isinstance(formula, Formula):
-            QGuiApplication.clipboard().setText(f"{formula.name}　{formula.equation}")
+            self._copy_item(item)
         elif chosen is add:
             self.addRequested.emit()
         elif chosen is remove and isinstance(formula, Formula):
@@ -762,6 +1102,8 @@ class UnitPanel(QWidget):
     addRequested = Signal()
     deleteRequested = Signal(str)
     insertRequested = Signal(str)
+    #: 单击表格里的某一格就复制这一格的内容（单位符号、数值、换算关系都行）
+    copied = Signal(str)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -804,23 +1146,33 @@ class UnitPanel(QWidget):
         self.table.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.table, self._context_menu)  # 手机上长按等效于右键
         self.table.doubleClicked.connect(self._insert_row)
+        self.table.cellClicked.connect(self._copy_cell)
         layout.addWidget(self.table, 1)
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        insert_button = QPushButton("插入单位")
+        insert_button = QPushButton("插入")
         insert_button.setObjectName("Small")
+        insert_button.setToolTip("把选中的单位接到输入框光标处")
         insert_button.clicked.connect(self._insert_current)
         row.addWidget(insert_button)
-        add_button = QPushButton("新增单位")
+        copy_button = QPushButton("复制")
+        copy_button.setObjectName("Small")
+        copy_button.setToolTip("复制选中那一格的内容")
+        copy_button.clicked.connect(self._copy_current)
+        row.addWidget(copy_button)
+        add_button = QPushButton("新增")
         add_button.setObjectName("Small")
         add_button.clicked.connect(self.addRequested)
         row.addWidget(add_button)
-        delete_button = QPushButton("删除单位")
+        delete_button = QPushButton("删除")
         delete_button.setObjectName("Small")
         delete_button.clicked.connect(self._delete_current)
         row.addWidget(delete_button)
         row.addStretch(1)
+        self.hint = QLabel("")
+        self.hint.setObjectName("CopiedHint")
+        row.addWidget(self.hint)
         layout.addLayout(row)
 
     def reload(self) -> None:
@@ -905,6 +1257,27 @@ class UnitPanel(QWidget):
         if item is not None:
             self.insertRequested.emit(item.text())
 
+    def _copy_cell(self, row: int, column: int) -> None:
+        """单击任意一格：复制这一格的内容。"""
+        item = self.table.item(row, column)
+        if item is not None and item.text().strip():
+            self.copied.emit(item.text())
+            self._flash(f"已复制 {item.text()}")
+
+    def _copy_current(self) -> None:
+        """「复制」按钮：复制当前选中那一格（没选就复制单位符号）。"""
+        row = self.table.currentRow()
+        column = self.table.currentColumn()
+        if row < 0 or column < 0:
+            column = 0
+        if row >= 0:
+            self._copy_cell(row, column)
+
+    def _flash(self, text: str) -> None:
+        """在按钮行右侧闪一下复制结果，手机上没有状态栏也看得见。"""
+        self.hint.setText(text)
+        QTimer.singleShot(2400, self.hint.clear)
+
     def _delete_current(self) -> None:
         row = self.table.currentRow()
         if row < 0:
@@ -917,11 +1290,13 @@ class UnitPanel(QWidget):
         row = self.table.rowAt(position.y())
         menu = QMenu(self)
         insert = menu.addAction("插入单位")
-        copy = menu.addAction("复制数值")
+        copy = menu.addAction("复制单位符号")
+        copy_value = menu.addAction("复制该行数值")
         add = menu.addAction("新增单位…")
         remove = menu.addAction("删除该单位")
         insert.setEnabled(row >= 0)
         copy.setEnabled(row >= 0)
+        copy_value.setEnabled(row >= 0)
         remove.setEnabled(row >= 0)
         chosen = menu.exec(self.table.viewport().mapToGlobal(position))
         if chosen is None:
@@ -931,9 +1306,9 @@ class UnitPanel(QWidget):
             if item is not None:
                 self.insertRequested.emit(item.text())
         elif chosen is copy and row >= 0:
-            item = self.table.item(row, 1)
-            if item is not None:
-                QGuiApplication.clipboard().setText(item.text())
+            self._copy_cell(row, 0)
+        elif chosen is copy_value and row >= 0:
+            self._copy_cell(row, 1)
         elif chosen is add:
             self.addRequested.emit()
         elif chosen is remove:
@@ -1003,6 +1378,8 @@ class AssignPanel(QWidget):
         self.letter_edit.setFixedWidth(38)
         self.letter_edit.setFont(mono_font(11))
         self.letter_edit.returnPressed.connect(self._add)
+        # 字母变量只允许小写：打了大写就地转成小写
+        self.letter_edit.textEdited.connect(self._lowercase_letter)
         entry.addWidget(self.letter_edit)
         entry.addWidget(QLabel("数值"))
         self.value_edit = QLineEdit()
@@ -1092,6 +1469,12 @@ class AssignPanel(QWidget):
         self.value_edit.clear()
         self.unit_edit.clear()
 
+    def _lowercase_letter(self, text: str) -> None:
+        low = text.lower()
+        if low != text:
+            self.letter_edit.setText(low)
+            self.letter_edit.setCursorPosition(len(low))
+
     def _remove_current(self) -> None:
         row = self.table.currentRow()
         if row < 0:
@@ -1108,12 +1491,14 @@ class FormulaDialog(QDialog):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("新增公式")
-        self.setMinimumWidth(420)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         form = QFormLayout()
         form.setSpacing(8)
+        # 窄屏（手机）上标签和输入框挤不进一行时自动换行，不会被横向切掉
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
         self.name = QLineEdit()
         self.name.setPlaceholderText("例如：机械能")
@@ -1132,6 +1517,9 @@ class FormulaDialog(QDialog):
         self.note = QLineEdit()
         self.note.setPlaceholderText("可选")
         form.addRow("备注", self.note)
+        for field in (self.name, self.equation, self.note, self.category):
+            # 允许压缩到很窄，否则表单的最小宽度会把对话框顶出屏幕
+            field.setMinimumWidth(80)
         layout.addLayout(form)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1140,6 +1528,8 @@ class FormulaDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+        fit_dialog(self, 440)
 
     def data(self) -> dict:
         return {
@@ -1154,12 +1544,13 @@ class UnitDialog(QDialog):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("新增单位")
-        self.setMinimumWidth(360)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         form = QFormLayout()
         form.setSpacing(8)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
 
         self.symbol = QLineEdit()
         self.symbol.setPlaceholderText("例如：mm/s")
@@ -1173,6 +1564,8 @@ class UnitDialog(QDialog):
         self.factor = QLineEdit("1")
         self.factor.setFont(mono_font(11))
         form.addRow("换算系数", self.factor)
+        for field in (self.symbol, self.factor, self.dimension):
+            field.setMinimumWidth(80)
         layout.addLayout(form)
 
         self.tip = QLabel("")
@@ -1189,6 +1582,8 @@ class UnitDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+        fit_dialog(self, 380)
+
     def _update_tip(self) -> None:
         key = self.dimension.currentData()
         base = get_library().default_unit(key) if key else ""
@@ -1204,3 +1599,241 @@ class UnitDialog(QDialog):
             "dimension": self.dimension.currentData() or "",
             "factor": self.factor.text().strip() or "1",
         }
+
+
+class SettingsPage(QWidget):
+    """设置页：联系与链接、版本与更新、数据目录、署名。
+
+    版式参照 HamLog 的设置区——上部若干信息行，一条分隔线，中间是版本行（右侧放
+    「自动更新」与「检查更新」），下面接数据目录，最底部是署名。
+    联系邮箱、项目链接与署名都由 :mod:`physics_calc` 里的常量控制，留空就整行不显示。
+    """
+
+    openDirRequested = Signal()
+    reloadRequested = Signal()
+    resetRequested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        from .. import CREDITS, FEEDBACK_EMAIL, GITHUB_URL, PROJECT_URL, __version__
+
+        self.setObjectName("SettingsPage")
+        self._version = __version__
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(9)
+
+        for name, value in (
+            ("问题反馈到", FEEDBACK_EMAIL),
+            ("项目网址", PROJECT_URL),
+            ("Github 项目", GITHUB_URL),
+        ):
+            row = self._info_row(name, value)
+            if row is not None:
+                layout.addWidget(row)
+
+        # 顶部一条细线：即使链接暂时为空，版式也和设置页保持一致
+        layout.addWidget(self._divider())
+
+        # -- 版本与更新 ---------------------------------------------------
+        version_row = QHBoxLayout()
+        version_row.setSpacing(10)
+        self.version_label = QLabel(f"Physics Calculator 版本：{__version__}")
+        self.version_label.setWordWrap(False)
+        self.version_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        version_row.addWidget(self.version_label, 1)
+
+        self.auto_update = QCheckBox("自动更新")
+        self.auto_update.setChecked(self._stored_auto_update())
+        self.auto_update.toggled.connect(self._remember_auto_update)
+        version_row.addWidget(self.auto_update)
+
+        self.check_button = QPushButton("检查更新")
+        self.check_button.clicked.connect(self._check_update)
+        version_row.addWidget(self.check_button)
+        layout.addLayout(version_row)
+
+        self.update_hint = QLabel("")
+        self.update_hint.setObjectName("Section")
+        self.update_hint.setWordWrap(True)
+        self.update_hint.hide()
+        layout.addWidget(self.update_hint)
+        layout.addWidget(self._divider())
+
+        # -- 数据目录 -----------------------------------------------------
+        storage_title = QLabel("数据目录")
+        storage_title.setObjectName("Section")
+        layout.addWidget(storage_title)
+
+        path = QLabel(str(storage.user_dir()))
+        path.setObjectName("MonoPath")
+        path.setWordWrap(True)
+        path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        path.setToolTip("公式、单位、常量的 JSON 数据就放在这里")
+        layout.addWidget(path)
+
+        buttons_row = QHBoxLayout()
+        buttons_row.setSpacing(6)
+        for text, signal in (
+            ("打开目录", self.openDirRequested),
+            ("重新加载", self.reloadRequested),
+            ("用内置数据覆盖", self.resetRequested),
+        ):
+            button = QPushButton(text)
+            button.setObjectName("Small")
+            button.clicked.connect(signal)
+            buttons_row.addWidget(button)
+        buttons_row.addStretch(1)
+        layout.addLayout(buttons_row)
+
+        if CREDITS:
+            layout.addWidget(self._divider())
+            credit = QLabel(CREDITS)
+            credit.setObjectName("Section")
+            layout.addWidget(credit)
+
+        layout.addStretch(1)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        """窄屏上把版本文字缩短，避免「版本：1.0.0」被挤成两行。"""
+        super().resizeEvent(event)
+        self.version_label.setText(
+            f"Physics Calculator 版本：{self._version}"
+            if self.width() >= 400
+            else f"版本：{self._version}"
+        )
+
+    # -- 小工具 -----------------------------------------------------------
+    @staticmethod
+    def _divider() -> QFrame:
+        line = QFrame()
+        line.setObjectName("Divider")
+        line.setFrameShape(QFrame.HLine)
+        line.setFrameShadow(QFrame.Plain)
+        return line
+
+    @staticmethod
+    def _info_row(name: str, value: str) -> QWidget | None:
+        """一行「名称：值」；值为空就整行不要，将来填上常量即出现。"""
+        if not value:
+            return None
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(6)
+        key = QLabel(f"{name}：")
+        key.setObjectName("SettingsKey")
+        line.addWidget(key)
+        if value.startswith(("http://", "https://")):
+            # 链接用富文本，点了直接交给系统浏览器
+            link = QLabel(f'<a href="{value}">{value}</a>')
+            link.setOpenExternalLinks(True)
+            link.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        else:
+            link = QLabel(value)
+            link.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        link.setObjectName("Link")
+        link.setWordWrap(True)
+        line.addWidget(link, 1)
+        return row
+
+    def _settings(self) -> QSettings:
+        return QSettings("PhysicsCalc", "PhysicsCalc")
+
+    def _stored_auto_update(self) -> bool:
+        return bool(self._settings().value("settings/auto_update", True, type=bool))
+
+    def _remember_auto_update(self, checked: bool) -> None:
+        self._settings().setValue("settings/auto_update", bool(checked))
+
+    def _check_update(self) -> None:
+        # 还没有更新服务，这里只做一次诚实的本地确认，不假装联网
+        self.update_hint.setText(f"当前版本 {self._version} 已是最新（本版本未接入在线更新）。")
+        self.update_hint.show()
+        QTimer.singleShot(4000, self.update_hint.hide)
+
+
+class SettingsDialog(QDialog):
+    """桌面端的设置窗口：内容就是 :class:`SettingsPage`，外加一个「关闭」。"""
+
+    openDirRequested = Signal()
+    reloadRequested = Signal()
+    resetRequested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+
+        self.setWindowTitle("设置")
+        self.setModal(True)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 10)
+        layout.setSpacing(0)
+
+        self.page = SettingsPage(self)
+        self.page.openDirRequested.connect(self.openDirRequested)
+        self.page.reloadRequested.connect(self.reloadRequested)
+        self.page.resetRequested.connect(self.resetRequested)
+        layout.addWidget(self.page, 1)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(16, 0, 16, 0)
+        row.addStretch(1)
+        close_button = QPushButton("关闭")
+        close_button.setDefault(True)
+        close_button.clicked.connect(self.accept)
+        row.addWidget(close_button)
+        layout.addLayout(row)
+
+        fit_dialog(self, 460)
+
+
+class HelpDialog(QDialog):
+    """语法说明：正文可滚动，关闭按钮固定在底部。
+
+    原来用 QMessageBox 展示这么长的富文本，弹窗会被撑到超出屏幕，确定按钮跑到屏幕外，
+    手机上点也点不到。这里改成「滚动区 + 独立按钮行」，正文自己滚，按钮永远在底下。
+    """
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("语法说明")
+        self.setModal(True)
+        self.setSizeGripEnabled(False)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 10)
+        layout.setSpacing(10)
+
+        self.view = QTextBrowser()
+        self.view.setObjectName("HelpView")
+        self.view.setOpenExternalLinks(True)
+        self.view.setHtml(text)
+        layout.addWidget(self.view, 1)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.close_button = QPushButton("知道了")
+        self.close_button.setObjectName("Primary")
+        self.close_button.setDefault(True)
+        self.close_button.clicked.connect(self.accept)
+        row.addWidget(self.close_button)
+        layout.addLayout(row)
+
+        self.resize(self._preferred_size())
+
+    def _preferred_size(self) -> QSize:
+        """取屏幕可用区域的绝大部分，但给四周留一点边，按钮不会被切掉。"""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return QSize(560, 620)
+        avail = screen.availableGeometry()
+        width = max(300, min(600, avail.width() - 36))
+        height = max(320, min(720, avail.height() - 90))
+        # 窗口本身比屏幕小时（桌面上预览手机界面），跟着父窗口收窄
+        parent = self.parentWidget()
+        if parent is not None and parent.isVisible():
+            width = max(280, min(width, parent.width() - 20))
+            height = max(300, min(height, parent.height() - 40))
+        return QSize(width, height)

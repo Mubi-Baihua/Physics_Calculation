@@ -1,4 +1,4 @@
-"""在 CI 里离线运行 buildozer，并做两处修正。
+"""在 CI 里离线运行 buildozer，并做三处修正。
 
 1. **跳过 sdkmanager 远端索引**
 
@@ -10,7 +10,15 @@
    所以把「查远端有哪些 build-tools」换成「读本地 build-tools 目录」，
    语义等价（可用版本 = 已装版本）、零网络请求。
 
-2. **对齐 libc++_shared.so**
+2. **去掉启动类的「双击返回退出」提示**
+
+   python-for-android 的 qt 引导里，`PythonActivity.onKeyDown` 对返回键做了
+   「两秒内再按一次才退出」的处理：第一次按一定弹一句
+   `Click again to close the app`。于是每次想收键盘、想关右键菜单，
+   都会先挨一句提示。这里把该方法换成直接交给 Qt，返回键的行为由应用层
+   （MainWindow 的事件过滤器）自己决定。
+
+3. **对齐 libc++_shared.so**
 
    PySide6 6.12 的 Android 轮子里 `libshiboken6.abi3.so` 引用了
    `std::__ndk1::__hash_memory(void const*, unsigned long)`
@@ -32,6 +40,7 @@
 import configparser
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -68,6 +77,65 @@ def _patch_offline_build_tools() -> bool:
         return versions
 
     TargetAndroid._android_list_build_tools_versions = _installed_build_tools_versions
+    return True
+
+
+#: p4a 启动类里写死的双击退出提示
+BACK_TOAST_TEXT = "Click again to close the app"
+
+#: 用来替换 PythonActivity.onKeyDown 的实现
+BACK_KEY_OVERRIDE = """    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // 返回键一律交给 Qt：由应用自己决定（关弹窗 / 收键盘 / 回上一页 / 切后台）。
+        // 去掉 p4a 原本的「Click again to close the app」双击退出提示。
+        return super.onKeyDown(keyCode, event);
+    }
+"""
+
+
+def _patch_back_key_toast() -> bool:
+    """把 p4a 启动类里写死的双击退出提示去掉。"""
+    try:
+        import pythonforandroid
+    except Exception as error:  # 补丁失败不能挡住构建
+        print(f"[android_build] 找不到 python-for-android，跳过返回键补丁：{error}", flush=True)
+        return False
+
+    path = os.path.join(
+        os.path.dirname(pythonforandroid.__file__),
+        "bootstraps",
+        "qt",
+        "build",
+        "src",
+        "main",
+        "java",
+        "org",
+        "kivy",
+        "android",
+        "PythonActivity.java",
+    )
+    if not os.path.isfile(path):
+        print(f"[android_build] 没有找到 {path}，跳过返回键补丁", flush=True)
+        return False
+
+    with open(path, encoding="utf-8") as stream:
+        source = stream.read()
+    if BACK_TOAST_TEXT not in source:
+        print("[android_build] 启动类里已无双击退出提示，跳过补丁", flush=True)
+        return False
+
+    pattern = re.compile(
+        r"    @Override\n    public boolean onKeyDown\(int keyCode, KeyEvent event\) \{.*?\n    \}\n",
+        re.DOTALL,
+    )
+    patched, count = pattern.subn(BACK_KEY_OVERRIDE, source, count=1)
+    if count != 1:
+        print("[android_build] ::warning::启动类 onKeyDown 结构与预期不符，未打补丁", flush=True)
+        return False
+
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write(patched)
+    print("[android_build] 已去掉启动类的「Click again to close the app」双击退出提示", flush=True)
     return True
 
 
@@ -185,6 +253,8 @@ def _align_libcxx() -> bool:
 def main() -> None:
     if _patch_offline_build_tools():
         print("[android_build] 已禁用 sdkmanager 远端索引查询", flush=True)
+    if not _patch_back_key_toast():
+        print("[android_build] 返回键补丁没生效，应用层仍有兜底处理", flush=True)
     if not _align_libcxx():
         raise SystemExit(1)
 

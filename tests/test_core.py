@@ -204,6 +204,18 @@ def test_command() -> None:
     resistor = {row.symbol: row.value for row in mixed_formula.rows}
     check(resistor.get("R") == F(30), "默认按串联算 R = R1 + R2")
     check(len(mixed_formula.choices.get("R", [])) == 2, "串联与并联都列为可选算式")
+    order = [item[0] for item in mixed_formula.choices["R"]]
+    check(mixed_formula.picks.get("R") == order[0], "默认采用串联算式")
+    parallel = run_command(parse_command("R1=10Ω,R2=20Ω,=R"), {}, {"R": order[1]})
+    check(
+        [item[0] for item in parallel.choices["R"]] == order,
+        "改选并联后选项顺序不变（不会把选中项挪到最上面）",
+    )
+    check(parallel.picks.get("R") == order[1], "改选后勾选的是并联算式")
+    check(
+        {row.symbol: row.value for row in parallel.rows}.get("R") == F(20, 3),
+        "改选并联后按并联计算",
+    )
 
 
 def test_inequality() -> None:
@@ -224,6 +236,34 @@ def test_inequality() -> None:
     check(known.error is None and not known.rows, "不等式两边都已知时只判断真假")
 
 
+def test_functions() -> None:
+    """根号与三角函数：√ 与 sqrt 等价，三角函数默认按度。"""
+
+    def value(text: str) -> str:
+        outcome = run_command(parse_command(text))
+        check(outcome.error is None, f"能算：{text}（{outcome.error}）")
+        return outcome.rows[0].decimal if outcome.rows else ""
+
+    check(value("√9") == "3", "√9 = 3")
+    check(value("sqrt(16)") == "4", "sqrt(16) = 4")
+    check(value("√(3+4)") == value("sqrt(3+4)"), "√ 与 sqrt 等价")
+    check(value("2√3").startswith("3.46"), "2√3 隐式乘法")
+    check(value("sin30") == "0.5", "sin30 按度算")
+    check(value("sin(30°)") == "0.5", "sin(30°)")
+    check(value("cos60") == "0.5", "cos60")
+    check(value("tan45") == "1", "tan45")
+    check(value("sin 30") == "0.5", "空格被忽略")
+    check(value("sin(0.5rad)").startswith("0.479"), "rad 标记按弧度")
+
+    bad = run_command(parse_command("tan(90)"))
+    check(bad.error is not None and "tan 90" in bad.error, "tan90 给出明确错误")
+
+    # 三角函数进方程也一样：sin30 是常数
+    lhs, rhs = parse_equation("F = m*sin30")
+    solution = solve_equation(lhs, rhs, "F", {"m": F(4)})
+    check(solution.roots[0].value == 2, "F = m·sin30")
+
+
 def main() -> int:
     for function in (
         test_numbers,
@@ -233,6 +273,7 @@ def main() -> int:
         test_library_roundtrip,
         test_command,
         test_inequality,
+        test_functions,
     ):
         function()
         print(f"  ok  {function.__name__}")

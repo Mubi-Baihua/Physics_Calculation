@@ -1,4 +1,18 @@
 """Physics Calculator —— 初中物理计算器。"""
 
 __version__ = "1.0.0"
-__all__ = ["__version__"]
+
+#: 设置页里展示的联系方式与项目链接。留空则整行不显示，填上即出现。
+FEEDBACK_EMAIL = ""
+PROJECT_URL = ""
+GITHUB_URL = ""
+#: 设置页最底部的署名，例如 "Coded by XXX"。留空则不显示。
+CREDITS = ""
+
+__all__ = [
+    "__version__",
+    "FEEDBACK_EMAIL",
+    "PROJECT_URL",
+    "GITHUB_URL",
+    "CREDITS",
+]

@@ -6,9 +6,10 @@ import os
 
 from fractions import Fraction
 
-from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDockWidget,
     QFrame,
@@ -40,14 +41,17 @@ from .panels import (
     AssignPanel,
     FormulaDialog,
     FormulaPanel,
+    HelpDialog,
     HistoryPanel,
     InputPanel,
     ResultsPanel,
+    SettingsDialog,
+    SettingsPage,
     UnitDialog,
     UnitPanel,
 )
 
-LAYOUT_VERSION = 3
+LAYOUT_VERSION = 4
 
 #: 桌面上预览手机界面时的窗口尺寸，接近主流手机的逻辑分辨率
 MOBILE_PREVIEW = (411, 914)
@@ -63,13 +67,16 @@ HELP_TEXT = """<b>输入规则</b>
 <li>单位可省略，此时采用默认单位；大小写不敏感，<code>ma</code> 与 <code>MA</code> 均识别为 mA。</li>
 <li>全角与半角不做区分，<code>Ｕ＝６Ｖ，Ｒ＝４Ω</code> 与半角写法等价。</li>
 <li>上标可写作 <code>x^2</code> 或 <code>x²</code>；乘法用 <code>*</code>，除法用 <code>/</code>。</li>
+<li><b>根号</b>：<code>√2</code>、<code>√(3+4)</code>、<code>2√3</code> 都可以，也可以写 <code>sqrt(2)</code>。</li>
+<li><b>三角函数</b>：<code>sin30</code>、<code>sin(30°)</code>、<code>cos60</code>、<code>tan45</code>，默认按「度」算；要按弧度写 <code>sin(0.5rad)</code>。空格、全角都会被忽略。</li>
 <li><b>字母变量</b>：<code>x=1A,b=2A</code> 定义变量后，<code>x+b</code> 直接得 <code>3A</code>；也可在「常量与变量」面板里填写。</li>
 <li><b>常量</b>：重力系数 g 默认 <code>10N/kg</code>，在「常量与变量」面板中双击数值即可修改，输入里写 <code>g=9.8N/kg</code> 可临时覆盖。</li>
 <li>只写数值和单位时（例如 <code>2m</code>），程序按同一行其它已知量判断它属于哪个物理量；仍有多种可能时，在输入框下方列出相关的选项。</li>
-<li>同一物理量有多条公式时（例如串联与并联），计算面板下方会给出单选按钮，选择后重新计算。</li>
+<li>同一物理量有多条公式时（例如串联与并联），结果表上方会给出单选按钮，选择后重新计算。</li>
 </ul>
-<b>计算</b>：按回车键。<b>Ctrl+Alt+字母</b> 可将选中的结果赋给一个字母，该字母在输入中被引用时参与计算。
-<br><b>公式表</b>：双击公式或点击「插入」，可将整条公式填入输入框；右键可仅填入求解目标。
+<b>计算</b>：按回车键。<b>Ctrl+Shift+字母</b>（也认 Ctrl+Alt+字母）可将选中的结果赋给一个字母——字母变量一律小写，按下的快捷键是大写也会自动转成小写；该字母在输入中被引用时参与计算。
+<br><b>手机</b>：输入框下面有一排 <code>+ − × ÷ = ( ) √</code>，点一下插到光标处，不用在键盘里翻符号。
+<br><b>公式表 / 单位表</b>：双击或点「插入」填进输入框；<b>单击一条就直接复制</b>到剪贴板。
 """
 
 
@@ -102,6 +109,7 @@ class MainWindow(QMainWindow):
         self._create_menus()
         self._create_shortcuts()
         self._connect()
+        self._install_back_handler()
 
         if storage.SYNCED:
             self.statusBar().showMessage(
@@ -124,6 +132,8 @@ class MainWindow(QMainWindow):
         self.formula_panel = FormulaPanel()
         self.unit_panel = UnitPanel()
         self.assign_panel = AssignPanel()
+        # 手机端「设置」是独立的一页；桌面端把它装进对话框，内容完全一样
+        self.settings_page = SettingsPage()
 
         if self.mobile:
             # 手机上每块面板都要能挤进窄屏，最小尺寸交给外层布局决定
@@ -134,16 +144,19 @@ class MainWindow(QMainWindow):
                 self.formula_panel,
                 self.unit_panel,
                 self.assign_panel,
+                self.settings_page,
             ):
                 panel.setMinimumSize(0, 0)
             self._narrow_result_columns()
+            # 「计算」和「语法」在手机上做成同样大小，手指好点
+            self.input_panel.set_touch_mode(True)
         else:
-            self.input_panel.setMinimumSize(300, 120)
-            self.results_panel.setMinimumSize(360, 180)
-            self.history_panel.setMinimumSize(220, 120)
-            self.formula_panel.setMinimumSize(280, 180)
-            self.unit_panel.setMinimumSize(280, 180)
-            self.assign_panel.setMinimumSize(240, 120)
+            self.input_panel.setMinimumSize(320, 110)
+            self.results_panel.setMinimumSize(340, 160)
+            self.history_panel.setMinimumSize(200, 110)
+            self.formula_panel.setMinimumSize(250, 160)
+            self.unit_panel.setMinimumSize(250, 160)
+            self.assign_panel.setMinimumSize(220, 110)
 
         self.formula_panel.reload()
         self.unit_panel.reload()
@@ -187,15 +200,20 @@ class MainWindow(QMainWindow):
             dock.setFloating(False)
             dock.show()
 
-        self.addDockWidget(Qt.LeftDockWidgetArea, self.input_dock)
-        self.addDockWidget(Qt.LeftDockWidgetArea, self.history_dock)
-        self.addDockWidget(Qt.BottomDockWidgetArea, self.formula_dock)
-        self.addDockWidget(Qt.BottomDockWidgetArea, self.unit_dock)
+        # 上方从左到右：历史 / 计算 / 常量与变量 / 公式·单位；输入横跨整个底部
+        self.addDockWidget(Qt.TopDockWidgetArea, self.history_dock)
+        self.addDockWidget(Qt.TopDockWidgetArea, self.results_dock)
+        self.addDockWidget(Qt.TopDockWidgetArea, self.assign_dock)
+        self.addDockWidget(Qt.TopDockWidgetArea, self.formula_dock)
+        self.addDockWidget(Qt.TopDockWidgetArea, self.unit_dock)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.input_dock)
+
+        self.splitDockWidget(self.history_dock, self.results_dock, Qt.Horizontal)
+        self.splitDockWidget(self.results_dock, self.assign_dock, Qt.Horizontal)
+        self.splitDockWidget(self.assign_dock, self.formula_dock, Qt.Horizontal)
+        # 先拆栏再合并标签，否则拆分动作会把单位表又拉回独立一栏
         self.tabifyDockWidget(self.formula_dock, self.unit_dock)
         self.formula_dock.raise_()
-        # 计算放在右侧区域再横向拆出赋值面板，两者都与窗口同高
-        self.addDockWidget(Qt.RightDockWidgetArea, self.results_dock)
-        self.splitDockWidget(self.results_dock, self.assign_dock, Qt.Horizontal)
 
         self._apply_sizes()
         QTimer.singleShot(0, self._apply_sizes)
@@ -236,12 +254,15 @@ class MainWindow(QMainWindow):
         # 键盘弹出会压缩整窗，给标签区留个下限，别被挤成一条
         self.mobile_tabs.setMinimumHeight(150)
         for panel, title in (
+            (self.history_panel, "历史"),
             (self.assign_panel, "常量变量"),
             (self.formula_panel, "公式"),
             (self.unit_panel, "单位"),
-            (self.history_panel, "历史"),
+            (self.settings_page, "设置"),
         ):
             self.mobile_tabs.addTab(self._scroll(panel), title)
+            if panel is self.settings_page:
+                self.settings_index = self.mobile_tabs.count() - 1
 
         root.addWidget(self.mobile_tabs, 3)
         root.addWidget(self.results_panel, 2)
@@ -251,14 +272,13 @@ class MainWindow(QMainWindow):
         self.input_panel.edit.setFocus()
 
     def _apply_sizes(self) -> None:
+        # 四栏横向分配，输入条只占底部一条
         self.resizeDocks(
-            [self.input_dock, self.results_dock, self.assign_dock],
-            [360, 630, 290],
+            [self.history_dock, self.results_dock, self.assign_dock, self.formula_dock],
+            [250, 470, 265, 265],
             Qt.Horizontal,
         )
-        self.resizeDocks([self.input_dock, self.history_dock], [190, 300], Qt.Vertical)
-        # 公式表与单位表在同一区域叠成标签页，只需给出该区域的总高度
-        self.resizeDocks([self.formula_dock, self.unit_dock], [265, 0], Qt.Vertical)
+        self.resizeDocks([self.history_dock, self.input_dock], [640, 132], Qt.Vertical)
 
     def _create_menus(self) -> None:
         bar = self.menuBar()
@@ -293,6 +313,9 @@ class MainWindow(QMainWindow):
             ):
                 action = dock.toggleViewAction()
                 action.setText(dock.windowTitle())
+                # 显式接一次：PySide 下 toggleViewAction 自带的连接不可靠，
+                # 菜单勾掉后停靠面板不会真的隐藏
+                action.toggled.connect(dock.setVisible)
                 view_menu.addAction(action)
                 self.dock_actions.append(action)
             view_menu.addSeparator()
@@ -305,20 +328,26 @@ class MainWindow(QMainWindow):
         help_action.setShortcut(QKeySequence("F1"))
         help_action.triggered.connect(self.show_help)
         help_menu.addAction(help_action)
-        about_action = QAction("关于", self)
-        about_action.triggered.connect(self.show_about)
-        help_menu.addAction(about_action)
+
+        # 「关于」改成「设置」，并且独立成一级菜单：帮助里只剩语法
+        settings_menu = bar.addMenu("设置(&S)")
+        settings_action = QAction("设置…", self)
+        settings_action.triggered.connect(self.show_settings)
+        settings_menu.addAction(settings_action)
 
     def _create_shortcuts(self) -> None:
+        # 电脑上用 Ctrl+Shift+字母 赋值；字母变量一律小写，快捷键按下的
+        # 是大写字母，这里统一转成小写再交给 assign_current
         for code in range(ord("A"), ord("Z") + 1):
             letter = chr(code)
-            shortcut = QAction(self)
-            shortcut.setShortcut(QKeySequence(f"Ctrl+Alt+{letter}"))
-            shortcut.setShortcutContext(Qt.WindowShortcut)
-            shortcut.triggered.connect(
-                lambda _checked=False, key=letter: self.assign_current(key)
-            )
-            self.addAction(shortcut)
+            for sequence in (f"Ctrl+Shift+{letter}", f"Ctrl+Alt+{letter}"):
+                shortcut = QAction(self)
+                shortcut.setShortcut(QKeySequence(sequence))
+                shortcut.setShortcutContext(Qt.WindowShortcut)
+                shortcut.triggered.connect(
+                    lambda _checked=False, key=letter: self.assign_current(key.lower())
+                )
+                self.addAction(shortcut)
 
     def _connect(self) -> None:
         self.input_panel.env_source = lambda: (
@@ -329,19 +358,85 @@ class MainWindow(QMainWindow):
         self.input_panel.choiceChanged.connect(self._on_choice_changed)
         self.input_panel.edit.textEdited.connect(lambda _text: self.choices.clear())
         self.input_panel.helpRequested.connect(self.show_help)
+        self.input_panel.settingsRequested.connect(self.show_settings)
         self.history_panel.replay.connect(self._replay)
+        self.history_panel.previewRequested.connect(self.show_history_entry)
         self.formula_panel.insertRequested.connect(self._insert_formula)
         self.formula_panel.formulaPicked.connect(self._use_formula)
+        self.formula_panel.copied.connect(self.copy_to_clipboard)
         self.formula_panel.addRequested.connect(self.add_formula)
         self.formula_panel.deleteRequested.connect(self.delete_formula)
         self.unit_panel.addRequested.connect(self.add_unit)
         self.unit_panel.deleteRequested.connect(self.delete_unit)
         self.unit_panel.insertRequested.connect(self._insert_unit)
+        self.unit_panel.copied.connect(self.copy_to_clipboard)
         self.results_panel.choiceRequested.connect(self._on_formula_choice)
         self.assign_panel.constantChanged.connect(self.edit_constant)
         self.assign_panel.variableAdded.connect(self.add_variable)
         self.assign_panel.removeRequested.connect(self._remove_assignment)
         self.assign_panel.clearRequested.connect(self._clear_assignments)
+        self.settings_page.openDirRequested.connect(self.open_data_dir)
+        self.settings_page.reloadRequested.connect(self.reload_data)
+        self.settings_page.resetRequested.connect(self.reset_data)
+
+    # -- 返回键 -----------------------------------------------------------
+    def _install_back_handler(self) -> None:
+        """接管安卓的返回键。
+
+        p4a 的启动类在返回键上写了「Click again to close the app」双击退出逻辑，
+        只要应用没把按键消费掉，第一次按就弹提示。这里统一在应用层处理掉：
+        先关弹窗 → 收键盘 → 退回第一个标签页，最后交给系统切后台，提示自然不再出现。
+        """
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        kind = event.type()
+        if kind in (QEvent.KeyPress, QEvent.KeyRelease) and event.key() == Qt.Key_Back:
+            # 按下时处理，抬起直接吞掉，避免一次手势走两遍
+            if kind == QEvent.KeyPress:
+                self._handle_back()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _handle_back(self) -> None:
+        popup = QApplication.activePopupWidget()
+        if popup is not None:
+            popup.close()
+            return
+        dialog = QApplication.activeModalWidget()
+        if dialog is not None:
+            dialog.reject()
+            return
+        if QGuiApplication.inputMethod().isVisible():
+            QGuiApplication.inputMethod().hide()
+            self.input_panel.edit.clearFocus()
+            return
+        if self.mobile and self.mobile_tabs.currentIndex() != 0:
+            self.mobile_tabs.setCurrentIndex(0)
+            return
+        # 已经在首页：不退出应用，按安卓常规只把窗口切到后台
+        self._send_to_background()
+
+    @staticmethod
+    def _send_to_background() -> None:
+        if not QGuiApplication.platformName().lower().startswith("android"):
+            return
+        try:
+            from PySide6.QtCore import QJniObject
+        except ImportError:  # 桌面版 Qt 没有这个类
+            return
+        try:
+            activity = QJniObject.getStaticObjectField(
+                "org/kivy/android/PythonActivity",
+                "mActivity",
+                "Lorg/kivy/android/PythonActivity;",
+            )
+            if activity.isValid():
+                activity.callMethod("moveTaskToBack", "(Z)Z", True)
+        except Exception:  # noqa: BLE001 - 拿不到 Activity 就什么都不做
+            pass
 
     # -- 计算 -------------------------------------------------------------
     def _assigned_values(self) -> dict[str, Fraction]:
@@ -371,7 +466,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(outcome.error, 10000)
             return
         if remember:
-            self.history_panel.add(text, outcome.summary())
+            self.history_panel.add(text, outcome.summary(), outcome=outcome)
             self.input_panel.set_history(self.history_panel.items)
         self.statusBar().showMessage(outcome.summary(), 10000)
         self.results_panel.select_first_derived()
@@ -390,6 +485,27 @@ class MainWindow(QMainWindow):
         if self._last_text:
             self.submit(self._last_text, remember=False)
 
+    def show_history_entry(self, entry) -> None:
+        """点一下历史：把这条当年算出来的结果原样显示到「计算」面板。
+
+        用快照而不是重算，看到的数字和当初一致；输入框也同步成这条算式，
+        想继续算的话直接回车即可。
+        """
+        text = getattr(entry, "text", "")
+        outcome = getattr(entry, "outcome", None)
+        if not text:
+            return
+        self.input_panel.set_text(text, focus=False)
+        self._last_text = text
+        stamp = getattr(entry, "stamp", "")
+        origin = f"历史记录 · {stamp}" if stamp else "历史记录"
+        if outcome is not None:
+            self.results_panel.show_outcome(outcome, origin=origin)
+            self.results_panel.select_first_derived()
+        self.statusBar().showMessage(
+            f"已显示「{text}」当时的计算结果；双击或回车可重新计算。", 8000
+        )
+
     def _replay(self, text: str) -> None:
         self.input_panel.set_text(text)
         self.submit(text)
@@ -398,18 +514,19 @@ class MainWindow(QMainWindow):
     def assign_current(self, letter: str | None = None) -> None:
         row: ResultRow | None = self.results_panel.current_row()
         if row is None:
-            self.statusBar().showMessage("请先在「计算」面板中选择一行结果，再按 Ctrl+Alt+字母。", 6000)
+            self.statusBar().showMessage("请先在「计算」面板中选择一行结果，再按 Ctrl+Shift+字母。", 6000)
             return
         if letter is None:
-            default = row.symbol if len(row.symbol) == 1 and row.symbol.isascii() else ""
+            default = row.symbol.lower() if len(row.symbol) == 1 and row.symbol.isascii() else ""
             letter, ok = QInputDialog.getText(
                 self, "赋给字母", f"把「{row.symbol} = {row.decimal} {row.unit}」赋给哪个字母？", text=default
             )
             if not ok:
                 return
-        letter = letter.strip()
-        if len(letter) != 1 or not letter.isalpha():
-            self.statusBar().showMessage("名称只能是一个字母。", 5000)
+        # 字母变量一律小写：Ctrl+Shift+A 这样的组合键给过来的也是大写字母
+        letter = (letter or "").strip().lower()
+        if len(letter) != 1 or not letter.isascii() or not letter.isalpha():
+            self.statusBar().showMessage("名称只能是一个英文字母（统一用小写）。", 5000)
             return
         if row.value_si is None:
             return
@@ -423,9 +540,10 @@ class MainWindow(QMainWindow):
         )
 
     def add_variable(self, letter: str, value_text: str, unit_text: str) -> None:
-        """在「变量」面板里添加或改写一个字母变量。"""
+        """在「变量」面板里添加或改写一个字母变量（一律小写）。"""
+        letter = (letter or "").strip().lower()
         if len(letter) != 1 or not letter.isascii() or not letter.isalpha():
-            self.statusBar().showMessage("变量名只能是一个英文字母。", 5000)
+            self.statusBar().showMessage("变量名只能是一个英文字母（统一用小写）。", 5000)
             return
         if letter in get_library().constants():
             self.statusBar().showMessage(
@@ -544,6 +662,15 @@ class MainWindow(QMainWindow):
         edit.setCursorPosition(position + len(symbol))
         edit.setFocus()
         self.statusBar().showMessage(f"已插入单位 {symbol}。", 4000)
+
+    def copy_to_clipboard(self, text: str) -> None:
+        """公式表、单位表里单击一条就复制到剪贴板。"""
+        text = (text or "").strip()
+        if not text:
+            return
+        QGuiApplication.clipboard().setText(text)
+        shown = text if len(text) <= 24 else text[:24] + "…"
+        self.statusBar().showMessage(f"已复制「{shown}」。", 4000)
 
     def _apply_change(self, mutate) -> bool:
         units_data, variables_data, formulas_data = get_library().to_dicts()
@@ -667,23 +794,24 @@ class MainWindow(QMainWindow):
 
     # -- 帮助 -------------------------------------------------------------
     def show_help(self) -> None:
-        box = QMessageBox(self)
-        box.setWindowTitle("语法说明")
-        box.setTextFormat(Qt.RichText)
-        box.setText(HELP_TEXT)
-        box.setStandardButtons(QMessageBox.Ok)
-        box.exec()
+        # QMessageBox 装不下这么长的富文本：手机上会被撑到超出屏幕、按钮跑到屏幕外，
+        # 手指点不到就关不掉。改成「可滚动正文 + 底部固定按钮」的对话框。
+        dialog = HelpDialog(HELP_TEXT, self)
+        dialog.exec()
 
-    def show_about(self) -> None:
-        from .. import __version__
-
-        QMessageBox.about(
-            self,
-            "关于",
-            f"Physics Calculator {__version__}\n\n"
-            "初中物理公式自动匹配、方程与方程组求解、单位换算、分数/小数结果。\n"
-            f"数据目录：{storage.user_dir()}",
-        )
+    def show_settings(self) -> None:
+        """设置：桌面弹出对话框，手机切到独立的「设置」页。"""
+        if self.mobile:
+            # 手机上没有对话框这回事，直接把标签区切到设置页，顺手收起软键盘
+            self.mobile_tabs.setCurrentIndex(self.settings_index)
+            self.input_panel.edit.clearFocus()
+            self.settings_page.setFocus()
+            return
+        dialog = SettingsDialog(self)
+        dialog.openDirRequested.connect(self.open_data_dir)
+        dialog.reloadRequested.connect(self.reload_data)
+        dialog.resetRequested.connect(self.reset_data)
+        dialog.exec()
 
     # -- 窗口状态 ---------------------------------------------------------
     def _settings(self) -> QSettings:
@@ -698,15 +826,7 @@ class MainWindow(QMainWindow):
 
     def _restore_geometry(self) -> None:
         if self.mobile:
-            # 真机上交给系统全屏；桌面上按手机比例开一个小窗，用来预览
-            if QGuiApplication.platformName().lower().startswith(("android", "ios")):
-                self.showMaximized()
-                return
-            self.setWindowTitle("Physics Calculator — 手机界面预览")
-            self.resize(MOBILE_PREVIEW[0], MOBILE_PREVIEW[1])
-            screen = self.screen() or QGuiApplication.primaryScreen()
-            if screen is not None:
-                self.move(screen.availableGeometry().center() - self.rect().center())
+            self._fit_to_screen()
             return
         if not self.remember_layout:
             self.resize(1280, 840)
@@ -716,6 +836,32 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geometry)
         else:
             self.resize(1280, 840)
+
+    def _fit_to_screen(self) -> None:
+        """按当前屏幕决定窗口大小，不用写死的尺寸。
+
+        真机上直接铺满整屏；桌面上跑手机界面预览时，按屏幕高度算一个手机比例的小窗。
+        """
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if QGuiApplication.platformName().lower().startswith(("android", "ios")):
+            if screen is not None:
+                self.setGeometry(screen.geometry())
+            self.showMaximized()
+            return
+
+        self.setWindowTitle("Physics Calculator — 手机界面预览")
+        if screen is None:
+            self.resize(*MOBILE_PREVIEW)
+            return
+        avail = screen.availableGeometry()
+        # 竖向撑满可用高度，宽度按 9:19.5 的手机比例推出来；屏幕太矮时按宽度回推
+        height = avail.height() - 40
+        width = round(height * 9 / 19.5)
+        if width > avail.width() - 60:
+            width = avail.width() - 60
+            height = round(width * 19.5 / 9)
+        self.resize(max(320, width), max(520, height))
+        self.move(avail.center() - self.rect().center())
 
     def _restore_state(self) -> None:
         settings = self._settings()

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from fractions import Fraction
 from math import sqrt
@@ -38,7 +39,11 @@ class UnknownSymbol(SolveError):
 # ---------------------------------------------------------------------------
 Token = tuple[str, object]
 
-_FUNCTIONS = {"sqrt", "abs"}
+#: 函数名。三角函数默认按「度」算（初中物理的用法），写 ``rad`` 才按弧度
+_FUNCTIONS = {"sqrt", "abs", "sin", "cos", "tan"}
+_TRIG = {"sin", "cos", "tan"}
+_RAD_WORDS = {"rad", "radian", "radians"}
+_DEG_WORDS = {"deg", "degree", "degrees"}
 
 
 def tokenize(text: str) -> list[Token]:
@@ -68,8 +73,35 @@ def tokenize(text: str) -> list[Token]:
             j = i + 1
             while j < n and (text[j].isalpha() or text[j].isdigit() or text[j] == "_"):
                 j += 1
-            tokens.append(("id", text[i:j]))
+            word = text[i:j]
+            # sqrt9 / sin30 这种「函数名紧贴数字」的写法，把函数名单独切出来
+            split = next(
+                (
+                    name
+                    for name in _FUNCTIONS
+                    if word.lower().startswith(name) and len(word) > len(name)
+                ),
+                None,
+            )
+            if split is not None:
+                tokens.append(("id", word[: len(split)]))
+                i += len(split)
+                continue
+            lowered = word.lower()
+            if lowered in _RAD_WORDS:  # 角度标记，不是变量
+                tokens.append(("rad", word))
+                i = j
+                continue
+            if lowered in _DEG_WORDS:
+                tokens.append(("deg", word))
+                i = j
+                continue
+            tokens.append(("id", word))
             i = j
+            continue
+        if ch == "°":  # 角度符号，等价于「度」
+            tokens.append(("deg", ch))
+            i += 1
             continue
         if ch in "+-*/^()":
             tokens.append((ch, ch))
@@ -77,6 +109,45 @@ def tokenize(text: str) -> list[Token]:
             continue
         raise ParseError(f"无法识别的字符：{ch}")
     return tokens
+
+
+def _snap(value: float) -> Fraction:
+    """把浮点结果收敛回有理数，0.4999999999 这种要认成 1/2。"""
+    rounded = round(value, 10)
+    for target in (0, 1, -1):
+        if abs(rounded - target) < 1e-9:
+            return Fraction(target)
+    return Fraction(str(rounded))
+
+
+def call_value(name: str, value: Fraction, mode: str = "") -> Fraction:
+    """函数求值：``sqrt``、``abs``、``sin``/``cos``/``tan``。
+
+    三角函数默认按度算（初中物理的写法：``sin30`` 就是 sin 30°），
+    参数后面写 ``rad`` 才按弧度；``°`` 与 ``deg`` 都是「度」的显式写法。
+    """
+    if name == "abs":
+        return abs(value)
+    if name == "sqrt":
+        if value < 0:
+            raise SolveError("负数不能开平方")
+        exact = exact_sqrt(value)
+        if exact is not None:
+            return exact
+        return Fraction(str(sqrt(float(value))))
+    if name in _TRIG:
+        if mode == "rad":
+            angle = float(value)
+        else:
+            if name == "tan" and value % 180 == 90:
+                raise SolveError("tan 90° 没有定义")
+            angle = math.radians(float(value))
+        if name == "sin":
+            return _snap(math.sin(angle))
+        if name == "cos":
+            return _snap(math.cos(angle))
+        return _snap(math.tan(angle))
+    raise SolveError(f"不支持的函数 {name}")
 
 
 class _Parser:
@@ -112,6 +183,19 @@ class _Parser:
     def starts_atom(self) -> bool:
         kind = self.peek_kind()
         return kind in {"num", "id", "("}
+
+    def take_angle_mode(self) -> str:
+        """吃掉紧跟的角度标记：``°``/``deg`` 是度，``rad`` 是弧度。"""
+        tok = self.peek()
+        if tok is None:
+            return ""
+        if tok[0] == "deg":
+            self.pos += 1
+            return "deg"
+        if tok[0] == "rad":
+            self.pos += 1
+            return "rad"
+        return ""
 
     # -- 递归下降 ---------------------------------------------------------
     def parse(self):
@@ -165,11 +249,18 @@ class _Parser:
             return ("num", value)
         if kind == "id":
             self.pos += 1
-            if self.peek_kind() == "(" and value in _FUNCTIONS:
-                self.pos += 1
-                arg = self.parse_sum()
-                self.expect(")")
-                return ("call", value, arg)
+            name = str(value).lower()
+            if name in _FUNCTIONS:
+                # 写了括号就按括号里的算；没写括号（sin30、√2）就把紧跟的一项当参数
+                if self.peek_kind() == "(":
+                    self.pos += 1
+                    arg = self.parse_sum()
+                    mode = self.take_angle_mode()
+                    self.expect(")")
+                else:
+                    arg = self.parse_power()
+                    mode = self.take_angle_mode()
+                return ("call", name, arg, mode)
             return ("var", value)
         if kind == "(":
             self.pos += 1
@@ -386,17 +477,8 @@ def to_rat(node, target: str, env: dict[str, Fraction]) -> Rat:
         name, arg = node[1], to_rat(node[2], target, env)
         if not arg.is_const():
             raise SolveError(f"{name}() 的参数必须是常数")
-        value = arg.const_value()
-        if name == "abs":
-            return Rat.const(abs(value))
-        if name == "sqrt":
-            if value < 0:
-                raise SolveError("负数不能开平方")
-            exact = exact_sqrt(value)
-            if exact is not None:
-                return Rat.const(exact)
-            return Rat.const(Fraction(str(sqrt(float(value)))))
-        raise SolveError(f"不支持的函数 {name}")
+        mode = node[3] if len(node) > 3 else ""
+        return Rat.const(call_value(name, arg.const_value(), mode))
     raise SolveError("无法处理的表达式")
 
 
@@ -506,13 +588,10 @@ def evaluate(node, env: dict[str, Fraction]):
             return left ** int(right)
         raise SolveError(f"不支持的运算符 {op}")
     if kind == "call":
-        name, value = node[1], evaluate(node[2], env)
-        if name == "abs":
-            return abs(value)
-        if name == "sqrt":
-            exact = exact_sqrt(Fraction(value))
-            return exact if exact is not None else Fraction(str(sqrt(float(value))))
-        raise SolveError(f"不支持的函数 {name}")
+        name = node[1]
+        value = evaluate(node[2], env)
+        mode = node[3] if len(node) > 3 else ""
+        return call_value(name, Fraction(value), mode)
     raise SolveError("无法处理的表达式")
 
 
