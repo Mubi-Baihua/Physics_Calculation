@@ -1,0 +1,459 @@
+{
+  "version": 1,
+  "dimensions": [
+    {
+      "key": "length",
+      "name": "长度",
+      "default": "m",
+      "units": [
+        "m",
+        "dm",
+        "cm",
+        "mm",
+        "km"
+      ]
+    },
+    {
+      "key": "area",
+      "name": "面积",
+      "default": "m²",
+      "units": [
+        "m²",
+        "dm²",
+        "cm²",
+        "mm²"
+      ]
+    },
+    {
+      "key": "volume",
+      "name": "体积",
+      "default": "m³",
+      "units": [
+        "m³",
+        "dm³",
+        "L",
+        "cm³",
+        "mL"
+      ]
+    },
+    {
+      "key": "mass",
+      "name": "质量",
+      "default": "kg",
+      "units": [
+        "kg",
+        "g",
+        "mg",
+        "t"
+      ]
+    },
+    {
+      "key": "time",
+      "name": "时间",
+      "default": "s",
+      "units": [
+        "s",
+        "min",
+        "h"
+      ]
+    },
+    {
+      "key": "velocity",
+      "name": "速度",
+      "default": "m/s",
+      "units": [
+        "m/s",
+        "km/h",
+        "cm/s"
+      ]
+    },
+    {
+      "key": "density",
+      "name": "密度",
+      "default": "kg/m³",
+      "units": [
+        "kg/m³",
+        "g/cm³"
+      ]
+    },
+    {
+      "key": "force",
+      "name": "力",
+      "default": "N",
+      "units": [
+        "N",
+        "kN"
+      ]
+    },
+    {
+      "key": "pressure",
+      "name": "压强",
+      "default": "Pa",
+      "units": [
+        "Pa",
+        "kPa"
+      ]
+    },
+    {
+      "key": "energy",
+      "name": "功/热量",
+      "default": "J",
+      "units": [
+        "J",
+        "kJ",
+        "kW·h"
+      ]
+    },
+    {
+      "key": "power",
+      "name": "功率",
+      "default": "W",
+      "units": [
+        "W",
+        "kW"
+      ]
+    },
+    {
+      "key": "current",
+      "name": "电流",
+      "default": "A",
+      "units": [
+        "A",
+        "mA"
+      ]
+    },
+    {
+      "key": "voltage",
+      "name": "电压",
+      "default": "V",
+      "units": [
+        "V",
+        "mV",
+        "kV"
+      ]
+    },
+    {
+      "key": "resistance",
+      "name": "电阻",
+      "default": "Ω",
+      "units": [
+        "Ω",
+        "kΩ",
+        "MΩ"
+      ]
+    },
+    {
+      "key": "specific_heat",
+      "name": "比热容",
+      "default": "J/(kg·℃)",
+      "units": [
+        "J/(kg·℃)"
+      ]
+    },
+    {
+      "key": "heat_value",
+      "name": "热值",
+      "default": "J/kg",
+      "units": [
+        "J/kg",
+        "J/g"
+      ]
+    },
+    {
+      "key": "temp_diff",
+      "name": "温度变化",
+      "default": "℃",
+      "units": [
+        "℃",
+        "K"
+      ]
+    },
+    {
+      "key": "g_field",
+      "name": "重力系数",
+      "default": "N/kg",
+      "units": [
+        "N/kg"
+      ]
+    },
+    {
+      "key": "ratio",
+      "name": "比值",
+      "default": "%",
+      "units": [
+        "%",
+        ""
+      ]
+    },
+    {
+      "key": "count",
+      "name": "个数",
+      "default": "段",
+      "units": [
+        "段"
+      ]
+    }
+  ],
+  "units": [
+    {
+      "symbol": "m",
+      "dimension": "length",
+      "factor": "1"
+    },
+    {
+      "symbol": "dm",
+      "dimension": "length",
+      "factor": "1/10"
+    },
+    {
+      "symbol": "cm",
+      "dimension": "length",
+      "factor": "1/100"
+    },
+    {
+      "symbol": "mm",
+      "dimension": "length",
+      "factor": "1/1000"
+    },
+    {
+      "symbol": "km",
+      "dimension": "length",
+      "factor": "1000"
+    },
+    {
+      "symbol": "m²",
+      "dimension": "area",
+      "factor": "1"
+    },
+    {
+      "symbol": "dm²",
+      "dimension": "area",
+      "factor": "1/100"
+    },
+    {
+      "symbol": "cm²",
+      "dimension": "area",
+      "factor": "1/10000"
+    },
+    {
+      "symbol": "mm²",
+      "dimension": "area",
+      "factor": "1/1000000"
+    },
+    {
+      "symbol": "m³",
+      "dimension": "volume",
+      "factor": "1"
+    },
+    {
+      "symbol": "dm³",
+      "dimension": "volume",
+      "factor": "1/1000"
+    },
+    {
+      "symbol": "L",
+      "dimension": "volume",
+      "factor": "1/1000"
+    },
+    {
+      "symbol": "cm³",
+      "dimension": "volume",
+      "factor": "1/1000000"
+    },
+    {
+      "symbol": "mL",
+      "dimension": "volume",
+      "factor": "1/1000000"
+    },
+    {
+      "symbol": "kg",
+      "dimension": "mass",
+      "factor": "1"
+    },
+    {
+      "symbol": "g",
+      "dimension": "mass",
+      "factor": "1/1000"
+    },
+    {
+      "symbol": "mg",
+      "dimension": "mass",
+      "factor": "1/1000000"
+    },
+    {
+      "symbol": "t",
+      "dimension": "mass",
+      "factor": "1000"
+    },
+    {
+      "symbol": "s",
+      "dimension": "time",
+      "factor": "1"
+    },
+    {
+      "symbol": "min",
+      "dimension": "time",
+      "factor": "60"
+    },
+    {
+      "symbol": "h",
+      "dimension": "time",
+      "factor": "3600"
+    },
+    {
+      "symbol": "m/s",
+      "dimension": "velocity",
+      "factor": "1"
+    },
+    {
+      "symbol": "km/h",
+      "dimension": "velocity",
+      "factor": "5/18"
+    },
+    {
+      "symbol": "cm/s",
+      "dimension": "velocity",
+      "factor": "1/100"
+    },
+    {
+      "symbol": "kg/m³",
+      "dimension": "density",
+      "factor": "1"
+    },
+    {
+      "symbol": "g/cm³",
+      "dimension": "density",
+      "factor": "1000"
+    },
+    {
+      "symbol": "N",
+      "dimension": "force",
+      "factor": "1"
+    },
+    {
+      "symbol": "kN",
+      "dimension": "force",
+      "factor": "1000"
+    },
+    {
+      "symbol": "Pa",
+      "dimension": "pressure",
+      "factor": "1"
+    },
+    {
+      "symbol": "kPa",
+      "dimension": "pressure",
+      "factor": "1000"
+    },
+    {
+      "symbol": "J",
+      "dimension": "energy",
+      "factor": "1"
+    },
+    {
+      "symbol": "kJ",
+      "dimension": "energy",
+      "factor": "1000"
+    },
+    {
+      "symbol": "kW·h",
+      "dimension": "energy",
+      "factor": "3600000"
+    },
+    {
+      "symbol": "W",
+      "dimension": "power",
+      "factor": "1"
+    },
+    {
+      "symbol": "kW",
+      "dimension": "power",
+      "factor": "1000"
+    },
+    {
+      "symbol": "A",
+      "dimension": "current",
+      "factor": "1"
+    },
+    {
+      "symbol": "mA",
+      "dimension": "current",
+      "factor": "1/1000"
+    },
+    {
+      "symbol": "V",
+      "dimension": "voltage",
+      "factor": "1"
+    },
+    {
+      "symbol": "mV",
+      "dimension": "voltage",
+      "factor": "1/1000"
+    },
+    {
+      "symbol": "kV",
+      "dimension": "voltage",
+      "factor": "1000"
+    },
+    {
+      "symbol": "Ω",
+      "dimension": "resistance",
+      "factor": "1"
+    },
+    {
+      "symbol": "kΩ",
+      "dimension": "resistance",
+      "factor": "1000"
+    },
+    {
+      "symbol": "MΩ",
+      "dimension": "resistance",
+      "factor": "1000000"
+    },
+    {
+      "symbol": "J/(kg·℃)",
+      "dimension": "specific_heat",
+      "factor": "1"
+    },
+    {
+      "symbol": "J/kg",
+      "dimension": "heat_value",
+      "factor": "1"
+    },
+    {
+      "symbol": "J/g",
+      "dimension": "heat_value",
+      "factor": "1000"
+    },
+    {
+      "symbol": "℃",
+      "dimension": "temp_diff",
+      "factor": "1"
+    },
+    {
+      "symbol": "K",
+      "dimension": "temp_diff",
+      "factor": "1"
+    },
+    {
+      "symbol": "N/kg",
+      "dimension": "g_field",
+      "factor": "1"
+    },
+    {
+      "symbol": "%",
+      "dimension": "ratio",
+      "factor": "1/100"
+    },
+    {
+      "symbol": "",
+      "dimension": "ratio",
+      "factor": "1"
+    },
+    {
+      "symbol": "段",
+      "dimension": "count",
+      "factor": "1"
+    }
+  ]
+}

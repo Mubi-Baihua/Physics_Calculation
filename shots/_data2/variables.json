@@ -1,0 +1,186 @@
+{
+  "version": 1,
+  "variables": [
+    {
+      "symbol": "s",
+      "name": "路程",
+      "dimension": "length"
+    },
+    {
+      "symbol": "h",
+      "name": "高度/深度",
+      "dimension": "length"
+    },
+    {
+      "symbol": "L1",
+      "name": "动力臂",
+      "dimension": "length"
+    },
+    {
+      "symbol": "L2",
+      "name": "阻力臂",
+      "dimension": "length"
+    },
+    {
+      "symbol": "s绳",
+      "name": "绳端移动距离",
+      "dimension": "length"
+    },
+    {
+      "symbol": "m",
+      "name": "质量",
+      "dimension": "mass"
+    },
+    {
+      "symbol": "t",
+      "name": "时间",
+      "dimension": "time"
+    },
+    {
+      "symbol": "v",
+      "name": "速度",
+      "dimension": "velocity"
+    },
+    {
+      "symbol": "V",
+      "name": "体积",
+      "dimension": "volume"
+    },
+    {
+      "symbol": "V排",
+      "name": "排开液体体积",
+      "dimension": "volume"
+    },
+    {
+      "symbol": "ρ",
+      "name": "密度",
+      "dimension": "density"
+    },
+    {
+      "symbol": "ρ液",
+      "name": "液体密度",
+      "dimension": "density"
+    },
+    {
+      "symbol": "F",
+      "name": "力",
+      "dimension": "force"
+    },
+    {
+      "symbol": "F1",
+      "name": "动力",
+      "dimension": "force"
+    },
+    {
+      "symbol": "F2",
+      "name": "阻力",
+      "dimension": "force"
+    },
+    {
+      "symbol": "G",
+      "name": "重力",
+      "dimension": "force"
+    },
+    {
+      "symbol": "F浮",
+      "name": "浮力",
+      "dimension": "force"
+    },
+    {
+      "symbol": "F拉",
+      "name": "测力计示数",
+      "dimension": "force"
+    },
+    {
+      "symbol": "g",
+      "name": "重力系数",
+      "dimension": "g_field",
+      "value": "10"
+    },
+    {
+      "symbol": "S",
+      "name": "受力面积",
+      "dimension": "area"
+    },
+    {
+      "symbol": "p",
+      "name": "压强",
+      "dimension": "pressure"
+    },
+    {
+      "symbol": "W",
+      "name": "功",
+      "dimension": "energy"
+    },
+    {
+      "symbol": "W有",
+      "name": "有用功",
+      "dimension": "energy"
+    },
+    {
+      "symbol": "W总",
+      "name": "总功",
+      "dimension": "energy"
+    },
+    {
+      "symbol": "P",
+      "name": "功率",
+      "dimension": "power"
+    },
+    {
+      "symbol": "η",
+      "name": "机械效率",
+      "dimension": "ratio"
+    },
+    {
+      "symbol": "Q",
+      "name": "热量",
+      "dimension": "energy"
+    },
+    {
+      "symbol": "c",
+      "name": "比热容",
+      "dimension": "specific_heat"
+    },
+    {
+      "symbol": "Δt",
+      "name": "温度变化量",
+      "dimension": "temp_diff"
+    },
+    {
+      "symbol": "q",
+      "name": "热值",
+      "dimension": "heat_value"
+    },
+    {
+      "symbol": "I",
+      "name": "电流",
+      "dimension": "current"
+    },
+    {
+      "symbol": "U",
+      "name": "电压",
+      "dimension": "voltage"
+    },
+    {
+      "symbol": "R",
+      "name": "电阻",
+      "dimension": "resistance"
+    },
+    {
+      "symbol": "R1",
+      "name": "电阻 R₁",
+      "dimension": "resistance"
+    },
+    {
+      "symbol": "R2",
+      "name": "电阻 R₂",
+      "dimension": "resistance"
+    },
+    {
+      "symbol": "n",
+      "name": "绳子段数",
+      "dimension": "count"
+    }
+  ]
+}

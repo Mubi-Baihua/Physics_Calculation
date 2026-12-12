@@ -1,0 +1,158 @@
+"""数据文件（JSON）的定位、读写与升级同步。
+
+自带一份默认数据（``physics_calc/data/*.json``），首次运行时复制到用户数据目录，
+之后界面上做的修改都写回用户目录。
+
+升级时会比对内置文件：只有用户目录里那份**没被改过**的情况下才用新的内置数据覆盖，
+所以既能吃到内置数据的更新，也不会冲掉用户自己的改动。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+from pathlib import Path
+
+APP_DIR_NAME = "PhysicsCalculator"
+FILES = {
+    "units": "units.json",
+    "variables": "variables.json",
+    "formulas": "formulas.json",
+}
+ENV_OVERRIDE = "PHYSICS_CALC_DATA"
+STAMP_FILE = ".bundled.json"
+
+#: 最近一次 ensure_user_files() 里被内置数据替换过的文件（供界面提示）
+SYNCED: list[str] = []
+
+
+class DataError(Exception):
+    """数据文件读写或格式错误。"""
+
+
+def bundled_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "data"
+
+
+def user_dir() -> Path:
+    override = os.environ.get(ENV_OVERRIDE)
+    if override:
+        return Path(override).expanduser()
+    base = os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME")
+    if base:
+        return Path(base) / APP_DIR_NAME
+    return Path.home() / ".config" / APP_DIR_NAME
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha1(path.read_bytes()).hexdigest()
+
+
+def _load_stamps(directory: Path) -> dict:
+    path = directory / STAMP_FILE
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_stamps(directory: Path, stamps: dict) -> None:
+    try:
+        (directory / STAMP_FILE).write_text(
+            json.dumps(stamps, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
+def ensure_user_files() -> Path:
+    """确保用户目录里有三份 JSON；内置数据更新过就顺手同步。"""
+    directory = user_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    stamps = _load_stamps(directory)
+    changed = False
+    SYNCED.clear()
+
+    for name, filename in FILES.items():
+        bundled = bundled_dir() / filename
+        target = directory / filename
+        if not bundled.exists():
+            raise DataError(f"缺少内置数据文件：{bundled}")
+
+        bundled_digest = _digest(bundled)
+        if not target.exists():
+            shutil.copyfile(bundled, target)
+            stamps[name] = bundled_digest
+            changed = True
+            continue
+
+        user_digest = _digest(target)
+        known = stamps.get(name)
+        if known is None:
+            # 没有记录（老版本升级）：把现状当基准，不贸然覆盖
+            stamps[name] = user_digest
+            changed = True
+            continue
+        if user_digest == known and bundled_digest != user_digest:
+            shutil.copyfile(bundled, target)
+            stamps[name] = bundled_digest
+            changed = True
+            SYNCED.append(filename)
+
+    if changed:
+        _save_stamps(directory, stamps)
+    return directory
+
+
+def _read(path: Path) -> dict:
+    try:
+        with path.open("r", encoding="utf-8") as fp:
+            data = json.load(fp)
+    except FileNotFoundError as exc:
+        raise DataError(f"数据文件不存在：{path}") from exc
+    except json.JSONDecodeError as exc:
+        raise DataError(f"JSON 格式错误（{path.name} 第 {exc.lineno} 行）：{exc.msg}") from exc
+    if not isinstance(data, dict):
+        raise DataError(f"{path.name} 的顶层必须是对象")
+    return data
+
+
+def read_user(name: str) -> dict:
+    ensure_user_files()
+    return _read(user_dir() / FILES[name])
+
+
+def read_bundled(name: str) -> dict:
+    return _read(bundled_dir() / FILES[name])
+
+
+def write_user(name: str, data: dict) -> Path:
+    ensure_user_files()
+    path = user_dir() / FILES[name]
+    tmp = path.with_suffix(".json.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fp:
+            json.dump(data, fp, ensure_ascii=False, indent=2)
+            fp.write("\n")
+        tmp.replace(path)
+    except OSError as exc:
+        raise DataError(f"写入失败：{path}（{exc}）") from exc
+    return path
+
+
+def reset_to_defaults() -> Path:
+    """用内置默认覆盖用户数据（会把基准记录一起更新）。"""
+    directory = user_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    stamps = _load_stamps(directory)
+    for name, filename in FILES.items():
+        source = bundled_dir() / filename
+        shutil.copyfile(source, directory / filename)
+        stamps[name] = _digest(source)
+    _save_stamps(directory, stamps)
+    return directory

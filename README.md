@@ -1,0 +1,197 @@
+# Physics Calculator（初中物理计算器）
+
+一个用 **PySide6** 写的初中物理计算器：一行输入写清已知量，程序自动挑选「只差一个未知量」的公式，一步一步推出其他物理量；同时支持单位换算、一元方程、方程组与不等式的精确求解。单位和公式全部存放在 JSON 里，随时可以自定义。
+
+![主界面](shots/main_electric.png)
+
+## 界面
+
+单窗口 + 可停靠面板，每个面板都能拖动、浮动、叠成标签页，关闭后可从「视图」菜单重新打开，排布会自动记住。
+
+| 面板 | 作用 |
+| --- | --- |
+| 输入 | 写一行算式，回车计算；只写数值和单位时，用单选框确认它属于哪个物理量 |
+| 计算 | 结果表：量、数值、分数、单位、依据（字母算式，如 `I = U / R`）；同一量有多种算法时底部给出单选按钮，选择后重新计算 |
+| 历史记录 | 每次计算的输入与结果摘要，双击回填 |
+| 公式表 | 按分类浏览全部公式，双击或点「插入」把公式写进输入框 |
+| 单位表 | 同一量纲内换算，点「插入单位」把单位接到输入框 |
+| 被赋值的字母 | `Ctrl+Alt+字母` 存下来的数值，输入中引用该字母时参与计算 |
+
+## 输入语法
+
+| 写法 | 含义 |
+| --- | --- |
+| `U=6V,R=4Ω` | 逗号分隔多个已知量，自动推出 `I = 1.5 A`、`P = 9 W` |
+| `x+y=3;x-y=1` | 分号联立求解 |
+| `2x+3=7`、`1/R=1/4+1/6` | 方程，未知量在分母也能解 |
+| `U=6V,R=4Ω,=I` | 等号后只写符号：指定要求解的量 |
+| `2x+3>7`、`x^2-5x+6<=0` | 不等式，运算符与 Python 一致，给出解集 |
+| `6V > mV` | 大于号右侧是单位时做单位换算 |
+| `1+1`、`2^10`、`(2+3)*4` | 普通算式，直接给出结果，不带单位 |
+| `m=2kg` | 重力系数 g 默认取 `10 N/kg`，直接推出 `G = 20 N` |
+
+重力系数默认 `10 N/kg`，可在单位表点「重力系数」修改（写入 `variables.json` 的 `value` 字段）；也可以在输入里写 `g=9.8N/kg` 只对这一次生效。
+
+当同一个量存在多条可用算式时（例如串联 `R = R1 + R2` 与并联 `R = R1·R2/(R1 + R2)`），计算面板下方会列出这些算式，默认采用第一条，选中另一条即按新算式重新计算。
+| `2J` | 只写数值和单位：程序列出候选物理量，用单选按钮改选 |
+
+其他约定：
+
+- **精确运算**：内部用 `Fraction`，`1/3`、`5/18` 这类结果没有浮点误差，分数列与数值列同时显示。
+- **单位宽松**：`ma`、`MA`、`mA` 都识别为 `mA`；`m3` → `m³`、`kW.h` → `kW·h`。
+- **全角半角不区分**：`Ｕ＝６Ｖ，Ｒ＝４Ω` 与半角写法等价。
+- **空格只作视觉分隔**，不影响解析；`²`、`³` 可直接写。
+- 界面上按回车才报语法错误，输入过程中不打扰。
+
+## 快捷键
+
+| 按键 | 作用 |
+| --- | --- |
+| `Enter` | 计算 |
+| `↑` / `↓` | 回溯历史输入 |
+| `Ctrl+Alt+字母` | 把选中的结果赋给该字母 |
+| `F1` | 语法说明 |
+| `F5` | 重新加载数据文件 |
+| `Ctrl+Q` | 退出 |
+
+## 安装与运行
+
+需要 Python 3.10+。
+
+```bash
+pip install -e .
+physics-calculator
+```
+
+`pip install -e .` 以 src 布局（`src/physics_calc`）可编辑安装，并注册 `physics-calculator` 命令。也可以：
+
+```bash
+python run.py
+# 或
+python -m physics_calc
+```
+
+## 数据文件
+
+首次运行自动生成：
+
+- Windows：`%APPDATA%\PhysicsCalculator\`
+- macOS / Linux：`~/.config/PhysicsCalculator/`
+- 也可用环境变量 `PHYSICS_CALC_DATA` 指定目录
+
+```
+units.json      量纲 + 单位（含换算系数）
+variables.json  物理量（符号、名称、量纲）
+formulas.json   公式（名称、分类、等式、说明）
+```
+
+界面里新增/删除公式与单位时会先做完整校验（等式能否解析、符号是否已定义、单位量纲是否存在），有错逐条列出，不会写坏文件。用户没有改动过的文件随内置数据一起更新，改过的保持不变。
+
+### 数据格式
+
+`units.json`
+
+```json
+{
+  "dimensions": [
+    { "key": "length", "name": "长度", "default": "m", "units": ["m", "dm", "cm"] }
+  ],
+  "units": [
+    { "symbol": "m",  "dimension": "length", "factor": "1" },
+    { "symbol": "cm", "dimension": "length", "factor": "1/100" },
+    { "symbol": "℃", "dimension": "temperature", "factor": "1", "offset": "0" },
+    { "symbol": "K",  "dimension": "temperature", "factor": "1", "offset": "-273.15" }
+  ]
+}
+```
+
+`factor` 是「1 个该单位 = 多少个基准单位」，可以写分数，保证换算精确。`offset` 是零点偏移，只用于温度这类有绝对零点的量纲：`基准值 = (数值 + offset) × factor`，例如温度以 `℃` 为基准，`333.15 K` 换算后就是 `60 ℃`。
+
+`variables.json`
+
+```json
+{ "variables": [{ "symbol": "v", "name": "速度", "dimension": "velocity" }] }
+```
+
+可选的 `value` 是该物理量的默认数值（国际单位），求解时会自动当作已知量，例如 `{ "symbol": "g", "name": "重力系数", "dimension": "g_field", "value": "10" }`。
+
+`formulas.json`
+
+```json
+{
+  "categories": ["运动"],
+  "formulas": [
+    { "name": "速度公式", "category": "运动", "equation": "v = s / t", "note": "单位要统一" }
+  ]
+}
+```
+
+`equation` 用普通算式书写：`*` 或 `·` 乘，`/` 除，`^` 乘方，`( )` 括号，`2x` 这种隐式乘法也支持；未知量用字母（支持 `ρ`、`η`、`Δt`、`F浮`、`V排` 等中文/希腊字母），程序对任意一个符号都能求解。
+
+## 项目结构
+
+```
+Physics_Calculation/
+├── pyproject.toml
+├── run.py                      启动脚本
+├── src/physics_calc/
+│   ├── app.py                  应用入口（字体、样式、数据加载）
+│   ├── __main__.py             python -m physics_calc
+│   ├── core/
+│   │   ├── numbers.py          Fraction 解析/格式化（分数、×10ⁿ）
+│   │   ├── expr.py             表达式解析、有理函数化简、一元方程求解
+│   │   ├── library.py          量纲/单位/物理量/公式注册表（JSON 驱动）
+│   │   ├── solver.py           单公式求解 + 已知量正向推理
+│   │   ├── command.py          输入行解析与执行（逗号/分号/不等式/换算）
+│   │   ├── inequality.py       不等式分段求解与解集文字
+│   │   └── storage.py          用户数据目录与 JSON 读写
+│   ├── data/                   内置默认数据（打包时一并安装）
+│   └── ui/
+│       ├── main_window.py      主窗口、停靠面板、菜单与布局记忆
+│       ├── panels.py           六个面板
+│       ├── mathrender.py       分数线的绘制委托
+│       └── theme.py            配色与 QSS
+├── tests/                      核心逻辑测试
+├── tools/                      截图与尺寸探测脚本
+└── shots/                      界面截图
+```
+
+## 测试
+
+```bash
+python -m tests.test_core
+```
+
+生成界面截图（不弹窗）：
+
+```bash
+python tools/screenshot.py
+```
+
+## 打包
+
+Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本地装 Nuitka / Inno Setup / Android SDK。
+
+在仓库的 **Actions → 打包 Physics Calculator → Run workflow** 里选目标：
+
+| target | 产物 |
+| --- | --- |
+| `windows` | `PhysicsCalculator-Windows-Setup` 里的 `Physics Calculator <版本> setup.exe` |
+| `android` | `PhysicsCalculator-Android-APK` 里的 `PhysicsCalculator-<版本>-arm64.apk` |
+| `both` | 两个作业并行跑，互不影响：一个失败不会连累另一个 |
+
+流程只上传 Artifact，**不发 Release、不写回分支**。版本号取自 `src/physics_calc/__init__.py` 的 `__version__`，改完再点 Run workflow 即可。
+
+- Windows：Nuitka 打出 `main.dist`，再由 Inno Setup 编译成安装包（脚本在 `.github/inno/PhysicsCalculator.iss`）。
+- Android：`pyside6-android-deploy` + buildozer，使用 Qt 官方的 `android_aarch64` 轮子；Android 作业固定在 Python 3.11，因为官方轮子是 cp311 标签。
+
+本地手工打 Windows 包（可选）：
+
+```bash
+pip install nuitka PySide6==6.9.3
+python -m nuitka --standalone --enable-plugin=pyside6 --windows-console-mode=disable ^
+  --main=src/physics_calc/__main__.py --output-filename="Physics Calculator" ^
+  --output-folder-name=main --include-package=physics_calc --include-package-data=physics_calc
+ISCC.exe /DMyAppVersion=1.0.0 /DOutputBaseFilename="Physics Calculator 1.0.0 setup" ^
+  /DMyAppExeName="Physics Calculator.exe" /DRepoRoot="%CD%" .github\inno\PhysicsCalculator.iss
+```

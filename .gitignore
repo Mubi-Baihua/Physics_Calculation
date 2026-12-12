@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.wheel/
+shots/_data/
+main.dist/
+main.build/
+main.onefile-build/
+release/
+release_android/
+build_android/
+.pyside6_android_deploy/
+*.apk
