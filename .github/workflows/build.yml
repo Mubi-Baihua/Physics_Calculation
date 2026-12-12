@@ -243,11 +243,36 @@ jobs:
       - name: 安装系统依赖
         run: |
           sudo apt-get update
+          # libltdl-dev 是 p4a 的 libffi 配方明确要求的（提供 libtool 的 m4 宏），
+          # 少了它 libffi 的 autoreconf 会报 possibly undefined macro: LT_SYS_SYMBOL_USCORE
           sudo apt-get install -y --no-install-recommends \
-            build-essential git zip unzip autoconf automake libtool pkg-config \
-            zlib1g-dev libncurses-dev libtinfo6 cmake \
+            build-essential git zip unzip autoconf automake libtool libltdl-dev \
+            pkg-config zlib1g-dev libncurses-dev libtinfo6 cmake \
             libffi-dev libssl-dev liblzma-dev libbz2-dev libsqlite3-dev \
             ccache
+
+          # 兜底：libffi 3.4.2 的 configure.ac 仍在调用 libtool 老宏
+          # LT_SYS_SYMBOL_USCORE，而 Ubuntu 26.04 的 libtool 2.5.x 已把它改名成
+          # _LT_SYS_SYMBOL_USCORE，于是 autoreconf 直接失败。
+          # 这里补一个兼容定义：老名字调用到新宏，没有新宏就退化成空赋值
+          # （libffi 只在 X86_WIN64 分支用它，arm64 上永远不走那条路）。
+          sudo tee /usr/share/aclocal/lt-01-symbol-compat.m4 >/dev/null <<'M4'
+          AC_DEFUN([LT_SYS_SYMBOL_USCORE],
+          [m4_ifdef([_LT_SYS_SYMBOL_USCORE],
+                    [m4_indir([_LT_SYS_SYMBOL_USCORE])],
+                    [SYMBOL_UNDERSCORE=no])])
+          M4
+
+          # 自检：最小工程跑一遍 autoreconf，确认宏能解析
+          tmp_dir="$(mktemp -d)"
+          mkdir -p "$tmp_dir/m4"
+          printf 'AC_INIT([t],[1.0])\nAC_CONFIG_MACRO_DIRS([m4])\nLT_SYS_SYMBOL_USCORE\nAC_OUTPUT\n' > "$tmp_dir/configure.ac"
+          if (cd "$tmp_dir" && autoreconf -fi >/dev/null 2>&1); then
+            echo "libtool 兼容宏自检通过"
+          else
+            echo "::warning::libtool 兼容宏自检未通过，libffi 可能仍会报 LT_SYS_SYMBOL_USCORE"
+          fi
+          rm -rf "$tmp_dir"
 
       # pyside6-android-deploy 启动前会核对 PySide6/scripts/requirements-android.txt，
       # 缺任何一个包都直接退出（jinja2 / pkginfo / tqdm / packaging==24.1）。
