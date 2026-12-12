@@ -2,13 +2,13 @@ name: 打包 Physics Calculator
 
 # 触发方式：Actions 页面手动 Run workflow。
 # 三个输入项：
-#   target        选择只打 Windows、只打 Android，或两者同时（两个作业并行，互不影响）
-#   pyside_version PySide6 版本，Windows 与 Android 共用
-#   python_version Windows 打包用的 Python（Android 固定 3.11，官方 Android 轮子只有 cp311）
+#   target         选择只打 Windows、只打 Android，或两者同时（两个作业并行，互不影响）
+#   pyside_version  PySide6 版本，Windows 与 Android 共用（默认 6.12.1）
+#   python_version Windows 打包用的 Python（Android 固定 3.11）
 #
 # 产物只有 Actions 里的 Artifact，不发 Release、不写回仓库分支：
 #   PhysicsCalculator-Windows-Setup   → Physics Calculator <版本> setup.exe
-#   PhysicsCalculator-Android-APK     → PhysicsCalculator-<版本>-arm64.apk
+#   PhysicsCalculator-Android-APK     → PhysicsCalculator-<版本>-arm64-v8a.apk
 #
 # 两个作业之间没有 needs 关系，也不共享 fail-fast：
 #   Windows 失败不会阻止 Android，Android 失败也不会让 Windows 的安装包消失。
@@ -28,7 +28,7 @@ on:
       pyside_version:
         description: 'PySide6 版本（Windows 与 Android 共用）'
         required: false
-        default: '6.9.3'
+        default: '6.12.1'
       python_version:
         description: 'Windows 打包所用 Python 版本'
         required: false
@@ -196,17 +196,31 @@ jobs:
 
   # ==========================================================================
   # Android：pyside6-android-deploy（Qt for Android 轮子 + buildozer）→ APK
+  #
+  # 分两段执行：
+  #   1) pyside6-android-deploy --init  只生成 pysidedeploy.spec / buildozer.spec，
+  #      顺带下载与当前 PySide6 严格匹配的 NDK（6.12 是 r28c）；
+  #   2) 改写 buildozer.spec 里的应用名，再直接调用 buildozer 编译。
+  # 不一步跑完的原因有两个：
+  #   * 该工具把 --name 同时写进 package.name，带空格会生成非法包名，所以包名用
+  #     PhysicsCalculator、桌面显示名用 "Physics Calculator"，只能分两步改；
+  #   * 该工具在异常时只打印 traceback 并以 0 退出，失败时看不出原因，
+  #     直接调 buildozer 才能拿到真实退出码。
   # ==========================================================================
   android:
     name: Android APK
     if: ${{ inputs.target == 'both' || inputs.target == 'android' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     env:
-      ANDROID_API_LEVEL: '31'
-      # 官方 Android 轮子只提供 cp311，所以这里的 Python 不能跟着 windows 那个输入走
+      # 官方 Android 轮子只有 cp311（6.12 起改为 cp310-abi3，Python 3.11 同样可用），
+      # 所以这里的 Python 不能跟着 windows 那个输入走
       ANDROID_PYTHON: '3.11'
+      # package.name 必须是合法标识符，不能有空格
+      ANDROID_PACKAGE_NAME: PhysicsCalculator
+      # 手机桌面上的显示名
+      ANDROID_APP_LABEL: Physics Calculator
 
     steps:
       - name: 检出代码
@@ -221,7 +235,7 @@ jobs:
           cache: pip
 
       - name: 安装 JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -231,7 +245,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential git zip unzip autoconf automake libtool pkg-config \
-            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake \
+            zlib1g-dev libncurses-dev libtinfo6 cmake \
             libffi-dev libssl-dev liblzma-dev libbz2-dev libsqlite3-dev \
             ccache
 
@@ -244,7 +258,7 @@ jobs:
           set -euo pipefail
           python -m venv "$GITHUB_WORKSPACE/.venv_android"
           source "$GITHUB_WORKSPACE/.venv_android/bin/activate"
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip setuptools wheel
           python -m pip install "PySide6==${{ inputs.pyside_version }}" cython
 
           REQ="$(python -c 'import os, PySide6; print(os.path.join(os.path.dirname(PySide6.__file__), "scripts", "requirements-android.txt"))')"
@@ -258,14 +272,14 @@ jobs:
           fi
 
           # pkginfo 没有 __version__ 属性，统一用 importlib.metadata 读版本
-          python -c 'import importlib.metadata as m; print(" | ".join(f"{n} {m.version(n)}" for n in ("jinja2", "pkginfo", "tqdm", "packaging")))'
+          python -c 'import importlib.metadata as m; print(" | ".join(f"{n} {m.version(n)}" for n in ("PySide6", "jinja2", "pkginfo", "tqdm", "packaging")))'
           echo "$GITHUB_WORKSPACE/.venv_android/bin" >> "$GITHUB_PATH"
 
       # Qt 官方的 Android 轮子不在 PyPI 上：PySide6 在 pyside6/ 目录，
-      # shiboken6 在 shiboken6/ 目录，文件名形如
-      #   PySide6-6.9.3-6.9.3-cp311-cp311-android_aarch64.whl
-      #   shiboken6-6.9.3-6.9.3-cp311-cp311-android_aarch64.whl
-      # 新版本改用 cp310-abi3 标签，所以标签部分用正则放宽；找不到时把目录列表打出来。
+      # shiboken6 在 shiboken6/ 目录。命名随版本变过两代：
+      #   旧：PySide6-6.9.3-6.9.3-cp311-cp311-android_aarch64.whl
+      #   新：pyside6-6.12.1-6.12.1-cp310-abi3-android_aarch64.whl
+      # 所以大小写与 abi 标签都要放宽，只按 "-<版本>-" 精确锁定版本号。
       - name: 下载 Qt for Android 轮子
         run: |
           set -euo pipefail
@@ -276,13 +290,14 @@ jobs:
             local subdir="$1" prefix="$2"
             local listing name
             listing="$(curl -fsSL "${QT_BASE}/${subdir}/")"
-            name="$(echo "$listing" \
-              | grep -oE "${prefix}-[0-9.]+-[0-9.]+-cp[0-9]+-(cp[0-9]+|abi3)-android_aarch64\.whl" \
+            # -i 只影响匹配，输出保留服务器上的原始文件名大小写
+            name="$(printf '%s\n' "$listing" \
+              | grep -oiE "${prefix}-[0-9.]+-[0-9.]+-cp[0-9]+-(cp[0-9]+|abi3)-android_aarch64\.whl" \
               | sort -u | grep -- "-${VER}-" | head -n 1 || true)"
             if [ -z "$name" ]; then
               echo "::error::在 ${QT_BASE}/${subdir}/ 找不到 ${prefix} ${VER} 的 android_aarch64 轮子" >&2
               echo "该目录下与 android_aarch64 相关的文件：" >&2
-              echo "$listing" | grep -oE '[A-Za-z0-9_.+-]+android_aarch64\.whl' | sort -u >&2 || true
+              echo "$listing" | grep -oiE "[A-Za-z0-9_.+-]+android_aarch64\.whl" | sort -u >&2 || true
               exit 1
             fi
             curl -fL --retry 3 -o "${RUNNER_TEMP}/${name}" "${QT_BASE}/${subdir}/${name}" >&2
@@ -309,70 +324,150 @@ jobs:
           find build_android -name '__pycache__' -type d -prune -exec rm -rf {} +
           ls -R build_android | head -40
 
-      - name: 选择 Android SDK 与 NDK
+      - name: 准备 Android SDK
         run: |
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           if [ ! -d "$SDK" ]; then echo "::error::找不到 Android SDK：$SDK"; exit 1; fi
           echo "SDK=$SDK"
-          ls "$SDK/ndk" 2>/dev/null || true
 
-          # python-for-android 对 NDK 版本敏感，优先用它推荐的 25.x；
-          # 运行器上没装时再退回版本号最高的一个，并把最终选择打进日志。
-          NDK=""
-          for version in 25.2.9519653 25.1.8937393 26.1.10909125 26.3.11579264; do
-            if [ -d "$SDK/ndk/$version" ]; then
-              NDK="$SDK/ndk/$version"
-              break
-            fi
-          done
-          if [ -z "$NDK" ]; then
-            NDK="$(find "$SDK/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+          # buildozer / python-for-android 找的是 <sdk>/cmdline-tools/bin/sdkmanager，
+          # 运行器却把它放在 cmdline-tools/latest/bin 下，补一个软链接。
+          if [ ! -e "$SDK/cmdline-tools/bin/sdkmanager" ] && [ -d "$SDK/cmdline-tools/latest/bin" ]; then
+            ln -sfn "$SDK/cmdline-tools/latest/bin" "$SDK/cmdline-tools/bin" || true
           fi
-          if [ -z "$NDK" ]; then echo "::error::$SDK/ndk 下没有 NDK"; ls -la "$SDK"; exit 1; fi
-          echo "NDK=$NDK"
-          {
-            echo "ANDROID_SDK=$SDK"
-            echo "ANDROID_NDK=$NDK"
-          } >> "$GITHUB_ENV"
 
-      - name: 生成 APK
+          # 构建要复用 runner 已装的 platform / build-tools，先确保许可已接受
+          if [ ! -d "$SDK/licenses" ]; then
+            set +o pipefail
+            yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+          fi
+
+          # Qt 对 android.api 有下限要求，缺哪个 platform 就补哪个（失败不致命，
+          # buildozer 后面自己也会装）
+          API="$(python -c 'import os, sys, PySide6; sys.path.insert(0, os.path.join(os.path.dirname(PySide6.__file__), "scripts")); from deploy_lib.android.android_utilities import DEFAULT_ANDROID_API_LEVEL as n; print(n)' 2>/dev/null || echo 35)"
+          echo "目标 API：$API"
+          set +o pipefail
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-${API}" "platform-tools" >/dev/null 2>&1 || true
+          set -o pipefail
+
+          echo "运行器已装的 NDK："
+          ls "$SDK/ndk" 2>/dev/null || true
+          echo "ANDROID_SDK=$SDK" >> "$GITHUB_ENV"
+
+      # --init 只生成配置文件（外加下载与 PySide6 版本匹配的 NDK），不编译；
+      # --keep-deployment-files 保留下一步要用的 recipes / jar。
+      - name: 生成打包配置
         working-directory: build_android
+        env:
+          # 该工具只在 VIRTUAL_ENV 存在时才认为已激活虚拟环境，
+          # 否则会在无人值守环境里 input() 提问并抛 EOFError。
+          VIRTUAL_ENV: ${{ github.workspace }}/.venv_android
         run: |
           set -o pipefail
-          # 先用同一解释器确认打包工具的依赖齐全，免得跑到一半才报缺包
           which pyside6-android-deploy || {
             echo "::error::打包环境里没有 pyside6-android-deploy（PySide6 ${{ inputs.pyside_version }} 可能已移除 Android 部署工具）"
             exit 1
           }
-          python -c "import importlib.metadata as m; [m.version(n) for n in ('PySide6','jinja2','pkginfo','tqdm','packaging')]; print('deploy 依赖就绪')"
+          pyside6-android-deploy --help > help.log 2>&1 || true
 
-          # 不同版本的参数名略有差别，按 --help 里实际出现的选项拼命令
-          pyside6-android-deploy --help 2>&1 | tee help.log || true
-          ARGS=(--name "Physics Calculator" --ndk-path "$ANDROID_NDK" --sdk-path "$ANDROID_SDK")
-          if grep -q -- "--wheel-pyside" help.log; then
-            ARGS+=(--wheel-pyside "$PY_WHL")
-          fi
-          if grep -q -- "--wheel-shiboken" help.log; then
-            ARGS+=(--wheel-shiboken "$SH_WHL")
-          fi
+          ARGS=(--init --keep-deployment-files
+                --name "$ANDROID_PACKAGE_NAME"
+                --sdk-path "$ANDROID_SDK"
+                --wheel-pyside "$PY_WHL"
+                --wheel-shiboken "$SH_WHL")
           echo "执行：pyside6-android-deploy ${ARGS[*]}"
-          pyside6-android-deploy "${ARGS[@]}" 2>&1 | tee deploy.log
+          pyside6-android-deploy "${ARGS[@]}" 2>&1 | tee init.log
 
+          test -f pysidedeploy.spec || { echo "::error::没有生成 pysidedeploy.spec"; exit 1; }
+          test -f buildozer.spec || { echo "::error::没有生成 buildozer.spec"; exit 1; }
+
+      # 直接把值写进 buildozer.spec：
+      #   title 用带空格的显示名，package.name 用合法标识符；
+      #   source.include_exts 必须补上 json，否则 physics_calc/data 下的
+      #   formulas.json / units.json / variables.json 不会被打进 APK，程序一启动就崩；
+      #   deployment 目录只是本地 recipes / jar 的来源，不该塞进包里。
+      - name: 写入应用信息
+        working-directory: build_android
+        run: |
+          set -euo pipefail
+          export APK_VERSION="$(python "$GITHUB_WORKSPACE/tools/version.py")"
+          echo "APK_VERSION=${APK_VERSION}" >> "$GITHUB_ENV"
+
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          wanted = {
+              "title": os.environ["ANDROID_APP_LABEL"],
+              "package.name": os.environ["ANDROID_PACKAGE_NAME"],
+              "version": os.environ["APK_VERSION"],
+              "source.include_exts": "py,png,jpg,kv,atlas,qml,js,json",
+              "source.exclude_dirs": "deployment,__pycache__,.buildozer",
+              "android.accept_sdk_license": "True",
+          }
+
+          spec = pathlib.Path("buildozer.spec")
+          lines = spec.read_text(encoding="utf-8").splitlines()
+          seen = set()
+          out = []
+          for line in lines:
+              match = re.match(r"^([A-Za-z0-9_.]+)\s*=", line)
+              if match and match.group(1) in wanted and match.group(1) not in seen:
+                  key = match.group(1)
+                  out.append(f"{key} = {wanted[key]}")
+                  seen.add(key)
+              else:
+                  out.append(line)
+
+          missing = {k: v for k, v in wanted.items() if k not in seen}
+          if missing:
+              for index, line in enumerate(out):
+                  if line.strip() == "[app]":
+                      out[index + 1:index + 1] = [f"{k} = {v}" for k, v in missing.items()]
+                      break
+              else:
+                  raise SystemExit("buildozer.spec 里没有 [app] 段")
+          spec.write_text("\n".join(out) + "\n", encoding="utf-8")
+          print("已写入：", ", ".join(f"{k}={v}" for k, v in wanted.items()))
+          PY
+
+          echo '--- buildozer.spec 关键项 ---'
+          grep -nE "^(title|version|package\.(name|domain)|android\.(archs|api|minapi|ndk_api|sdk_path|ndk_path|accept_sdk_license|permissions|add_jars)|p4a\.(bootstrap|branch|commit|local_recipes)|bin_dir)" buildozer.spec || true
+          echo '--- pysidedeploy.spec 关键项 ---'
+          grep -nE "^(title|ndk_path|sdk_path|wheel_pyside|wheel_shiboken|arch)" pysidedeploy.spec || true
+
+      - name: 编译 APK
+        working-directory: build_android
+        env:
+          VIRTUAL_ENV: ${{ github.workspace }}/.venv_android
+        run: |
+          set -o pipefail
+          python -m buildozer android debug 2>&1 | tee build.log
+
+      # 部署工具会吞异常，这里必须自己确认产物真的存在
       - name: 收集 APK
         if: always()
         run: |
-          echo '--- 构建目录里的 apk ---'
-          find build_android -name '*.apk' -print 2>/dev/null || true
+          set -euo pipefail
           mkdir -p release_android
-          VER="${{ inputs.pyside_version }}"
-          while IFS= read -r apk; do
-            cp "$apk" "release_android/PhysicsCalculator-${VER}-$(basename "$apk")"
-          done < <(find build_android -name '*.apk' -print 2>/dev/null)
-          ls -la release_android || true
-          # 构建日志无论成败都留一份，Android 打包失败时全靠它定位
-          cp build_android/deploy.log release_android/build.log 2>/dev/null || true
-          cp build_android/help.log release_android/help.log 2>/dev/null || true
+          cp build_android/init.log build_android/build.log release_android/ 2>/dev/null || true
+          mapfile -t APKS < <(find build_android -maxdepth 1 -name '*.apk' -print 2>/dev/null)
+          if [ "${#APKS[@]}" -eq 0 ]; then
+            echo "::error::没有生成 APK，下面是编译日志末尾"
+            tail -n 100 build_android/build.log 2>/dev/null || true
+          else
+            for apk in "${APKS[@]}"; do
+              base="$(basename "$apk")"
+              arch="$(printf '%s' "$base" | grep -oE 'arm64-v8a|x86_64' | head -n 1 || true)"
+              [ -n "$arch" ] || arch=android
+              cp "$apk" "release_android/${ANDROID_PACKAGE_NAME}-${APK_VERSION}-${arch}.apk"
+            done
+          fi
+          ls -la release_android
 
       - name: 上传 APK
         if: always()
@@ -382,3 +477,11 @@ jobs:
           path: release_android/
           if-no-files-found: warn
           retention-days: 30
+
+      - name: 确认 APK 存在
+        run: |
+          if ! compgen -G "release_android/*.apk" > /dev/null; then
+            echo "::error::本次构建没有 APK 产物，详见 Artifact 里的 build.log"
+            exit 1
+          fi
+          ls -lh release_android/*.apk
