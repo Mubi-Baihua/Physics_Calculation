@@ -55,8 +55,10 @@ HELP_TEXT = """<b>输入规则</b>
 <li>单位可省略，此时采用默认单位；大小写不敏感，<code>ma</code> 与 <code>MA</code> 均识别为 mA。</li>
 <li>全角与半角不做区分，<code>Ｕ＝６Ｖ，Ｒ＝４Ω</code> 与半角写法等价。</li>
 <li>上标可写作 <code>x^2</code> 或 <code>x²</code>；乘法用 <code>*</code>，除法用 <code>/</code>。</li>
-<li>重力系数 g 默认为 <code>10N/kg</code>，在单位表中点「重力系数」可修改；也可在输入中写 <code>g=9.8N/kg</code> 临时覆盖。</li>
-<li>同一物理量有多条算式时（例如串联与并联），计算面板下方会给出单选按钮，选择后重新计算。</li>
+<li><b>字母变量</b>：<code>x=1A,b=2A</code> 定义变量后，<code>x+b</code> 直接得 <code>3A</code>；也可在「常量与变量」面板里填写。</li>
+<li><b>常量</b>：重力系数 g 默认 <code>10N/kg</code>，在「常量与变量」面板中双击数值即可修改，输入里写 <code>g=9.8N/kg</code> 可临时覆盖。</li>
+<li>只写数值和单位时（例如 <code>2m</code>），程序按同一行其它已知量判断它属于哪个物理量；仍有多种可能时，在输入框下方列出相关的选项。</li>
+<li>同一物理量有多条公式时（例如串联与并联），计算面板下方会给出单选按钮，选择后重新计算。</li>
 </ul>
 <b>计算</b>：按回车键。<b>Ctrl+Alt+字母</b> 可将选中的结果赋给一个字母，该字母在输入中被引用时参与计算。
 <br><b>公式表</b>：双击公式或点击「插入」，可将整条公式填入输入框；右键可仅填入求解目标。
@@ -235,6 +237,10 @@ class MainWindow(QMainWindow):
             self.addAction(shortcut)
 
     def _connect(self) -> None:
+        self.input_panel.env_source = lambda: (
+            self._assigned_values(),
+            self._assigned_units(),
+        )
         self.input_panel.submitted.connect(self.submit)
         self.input_panel.choiceChanged.connect(self._on_choice_changed)
         self.input_panel.edit.textEdited.connect(lambda _text: self.choices.clear())

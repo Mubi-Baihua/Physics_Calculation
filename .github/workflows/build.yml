@@ -257,7 +257,8 @@ jobs:
             python -m pip install jinja2 pkginfo tqdm "packaging==24.1"
           fi
 
-          python -c 'import jinja2, pkginfo, tqdm, packaging; print("jinja2", jinja2.__version__, "| pkginfo", pkginfo.__version__, "| tqdm", tqdm.__version__, "| packaging", packaging.__version__)'
+          # pkginfo 没有 __version__ 属性，统一用 importlib.metadata 读版本
+          python -c 'import importlib.metadata as m; print(" | ".join(f"{n} {m.version(n)}" for n in ("jinja2", "pkginfo", "tqdm", "packaging")))'
           echo "$GITHUB_WORKSPACE/.venv_android/bin" >> "$GITHUB_PATH"
 
       # Qt 官方的 Android 轮子不在 PyPI 上：PySide6 在 pyside6/ 目录，
@@ -313,11 +314,22 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           if [ ! -d "$SDK" ]; then echo "::error::找不到 Android SDK：$SDK"; exit 1; fi
-          # 运行器上预装了多个 NDK，取最高的一个；太低/太高都会让 buildozer 报错，
-          # 所以同时在日志里打出来，方便判断。
-          NDK="$(find "$SDK/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$NDK" ]; then echo "::error::$SDK/ndk 下没有 NDK"; ls -la "$SDK"; exit 1; fi
           echo "SDK=$SDK"
+          ls "$SDK/ndk" 2>/dev/null || true
+
+          # python-for-android 对 NDK 版本敏感，优先用它推荐的 25.x；
+          # 运行器上没装时再退回版本号最高的一个，并把最终选择打进日志。
+          NDK=""
+          for version in 25.2.9519653 25.1.8937393 26.1.10909125 26.3.11579264; do
+            if [ -d "$SDK/ndk/$version" ]; then
+              NDK="$SDK/ndk/$version"
+              break
+            fi
+          done
+          if [ -z "$NDK" ]; then
+            NDK="$(find "$SDK/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          if [ -z "$NDK" ]; then echo "::error::$SDK/ndk 下没有 NDK"; ls -la "$SDK"; exit 1; fi
           echo "NDK=$NDK"
           {
             echo "ANDROID_SDK=$SDK"
@@ -329,14 +341,23 @@ jobs:
         run: |
           set -o pipefail
           # 先用同一解释器确认打包工具的依赖齐全，免得跑到一半才报缺包
-          which pyside6-android-deploy
-          python -c "import PySide6, jinja2, pkginfo, tqdm, packaging; print('deploy 依赖就绪')"
-          pyside6-android-deploy \
-            --name "Physics Calculator" \
-            --wheel-pyside "$PY_WHL" \
-            --wheel-shiboken "$SH_WHL" \
-            --ndk-path "$ANDROID_NDK" \
-            --sdk-path "$ANDROID_SDK" 2>&1 | tee deploy.log
+          which pyside6-android-deploy || {
+            echo "::error::打包环境里没有 pyside6-android-deploy（PySide6 ${{ inputs.pyside_version }} 可能已移除 Android 部署工具）"
+            exit 1
+          }
+          python -c "import importlib.metadata as m; [m.version(n) for n in ('PySide6','jinja2','pkginfo','tqdm','packaging')]; print('deploy 依赖就绪')"
+
+          # 不同版本的参数名略有差别，按 --help 里实际出现的选项拼命令
+          pyside6-android-deploy --help 2>&1 | tee help.log || true
+          ARGS=(--name "Physics Calculator" --ndk-path "$ANDROID_NDK" --sdk-path "$ANDROID_SDK")
+          if grep -q -- "--wheel-pyside" help.log; then
+            ARGS+=(--wheel-pyside "$PY_WHL")
+          fi
+          if grep -q -- "--wheel-shiboken" help.log; then
+            ARGS+=(--wheel-shiboken "$SH_WHL")
+          fi
+          echo "执行：pyside6-android-deploy ${ARGS[*]}"
+          pyside6-android-deploy "${ARGS[@]}" 2>&1 | tee deploy.log
 
       - name: 收集 APK
         if: always()
@@ -351,6 +372,7 @@ jobs:
           ls -la release_android || true
           # 构建日志无论成败都留一份，Android 打包失败时全靠它定位
           cp build_android/deploy.log release_android/build.log 2>/dev/null || true
+          cp build_android/help.log release_android/help.log 2>/dev/null || true
 
       - name: 上传 APK
         if: always()

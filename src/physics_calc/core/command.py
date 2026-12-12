@@ -123,6 +123,14 @@ class Assignment:
     unit: str = ""
     dimension: str = ""
 
+    def __post_init__(self) -> None:
+        # 兼容旧写法：第三位曾传量纲，这里纠正成单位，避免按量纲名换算时报错
+        library = get_library()
+        if self.unit and self.unit not in library.units:
+            self.unit = ""
+        if self.unit and not self.dimension:
+            self.dimension = library.units[self.unit].dimension
+
     def display_value(self) -> Fraction:
         return from_si(self.value_si, self.unit) if self.unit else self.value_si
 

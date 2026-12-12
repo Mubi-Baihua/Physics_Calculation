@@ -80,6 +80,8 @@ class InputPanel(QWidget):
         self._history: list[str] = []
         self._cursor = 0
         self._draft = ""
+        #: 由主窗口提供已赋值的字母，供预览时解析 x+b 这类写法
+        self.env_source = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -195,8 +197,9 @@ class InputPanel(QWidget):
         if not text:
             self._set_preview("", error=False)
             return
+        values, units = self.env_source() if self.env_source else ({}, {})
         try:
-            command = parse_command(text)
+            command = parse_command(text, values, None, units)
         except Exception:  # noqa: BLE001  输入过程中不打扰，回车时再报错
             self._set_preview("", error=False)
             return
@@ -219,6 +222,10 @@ class InputPanel(QWidget):
         parts: list[str] = []
         if command.known:
             parts.append("已知量：" + "、".join(command.labels))
+        if command.variables:
+            parts.append("变量：" + "、".join(item.letter for item in command.variables.values()))
+        if command.sums:
+            parts.append("算式：" + "、".join(item[0] for item in command.sums))
         if command.targets:
             parts.append("求解目标：" + "、".join(command.targets))
         if not parts:
@@ -287,12 +294,11 @@ class ResultsPanel(QWidget):
         self.tree.itemSelectionChanged.connect(self._update_hint)
 
         header = self.tree.header()
-        for index, width in enumerate((150, 0, 72, 40)):
+        for index, width in enumerate((150, 96, 64, 44)):
             header.setSectionResizeMode(index, QHeaderView.Interactive)
             self.tree.setColumnWidth(index, width)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.Interactive)
-        self.tree.setColumnWidth(4, 150)
+        # 「依据」占满剩余宽度，算式（含分数线）才不会被挤没
+        header.setSectionResizeMode(4, QHeaderView.Stretch)
 
         self._math = MathDelegate(self.tree)
         for column in (2, 4):

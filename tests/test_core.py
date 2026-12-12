@@ -172,6 +172,33 @@ def test_command() -> None:
         any(row.symbol == "G" and row.value == F(98, 5) for row in custom.rows),
         "输入 g=9.8N/kg 时按 9.8 计算",
     )
+    check(get_library().constants().get("g") == F(10), "常量表里有 g = 10")
+
+    # 字母变量：定值后直接参与加减，不用自己代入
+    variables = run_command(parse_command("x=1A,b=2A,x+b"))
+    check(variables.error is None, "定义字母变量后可以引用")
+    check(variables.rows[0].value == F(3) and variables.rows[0].unit == "A", "x+b = 3 A")
+    check(set(variables.command.variables) == {"x", "b"}, "字母变量记在 command.variables")
+
+    summed_vars = run_command(
+        parse_command("x+b", {"x": F(1), "b": F(2)}, None, {"x": "A", "b": "A"})
+    )
+    check(summed_vars.rows[0].unit == "A", "已赋值的字母相加保留单位")
+    scaled = run_command(parse_command("x*2", {"x": F(1, 10)}, None, {"x": "mA"}))
+    check(scaled.rows[0].value == F(200) and scaled.rows[0].unit == "mA", "x*2 沿用单位")
+
+    # 只写数值和单位时，按同行的已知量收窄候选
+    narrowed = parse_command("2m,n=3")
+    check(narrowed.ambiguities, "2m,n=3 仍有多个可能")
+    check(
+        set(narrowed.ambiguities[0].candidates) == {"h", "s绳"},
+        "已知 n 时只保留与滑轮组相关的长度",
+    )
+    only = parse_command("2m,G=20N")
+    check(
+        not only.ambiguities or only.ambiguities[0].candidates == ["h"],
+        "上下文只指向一个量时不再询问",
+    )
 
     mixed_formula = run_command(parse_command("R1=10Ω,R2=20Ω,=R"))
     resistor = {row.symbol: row.value for row in mixed_formula.rows}

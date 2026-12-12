@@ -25,6 +25,8 @@ from physics_calc.ui.theme import QSS  # noqa: E402
 
 DEMOS = [
     ("U=6V,R=4Ω", "main_electric"),
+    ("x=1A,b=2A,x+b", "main_variables"),
+    ("R1=10Ω,R2=20Ω", "main_parallel"),
     ("x+y=3;x-y=1", "main_system"),
     ("6V > mV", "main_convert"),
 ]
