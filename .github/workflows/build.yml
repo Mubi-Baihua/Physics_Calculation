@@ -584,16 +584,12 @@ jobs:
       # 固定 key 现在随仓库提供（packaging/debug_keystore.b64），不再依赖 Secret；
       # android_build.py 启动时还会再还原一次，本地打包同样生效。
       - name: 还原固定签名
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.android"
-          if [ -n "${KEYSTORE_B64}" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-          else
-            base64 -d "$GITHUB_WORKSPACE/packaging/debug_keystore.b64" > "$HOME/.android/debug.keystore"
-          fi
+          # 签名源唯一：仓库里那把固定 key。绝不读 Secret，避免和仓库那份
+          # 不是同一把导致两次打包签名不一致（覆盖安装失败）。
+          base64 -d "$GITHUB_WORKSPACE/packaging/debug_keystore.b64" > "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
           echo "已还原固定 debug keystore："
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
@@ -668,10 +664,13 @@ jobs:
                 echo "::warning::${arch} 的 libc++_shared.so 缺少 __hash_memory，安装后会闪退"
               fi
 
-              # 去掉原生库的调试符号后，用同一把固定 key 重新签名，缩小体积；
-              # 脚本内部校验签名证书不变，失败则原样保留，覆盖安装不受影响。
-              python "$GITHUB_WORKSPACE/packaging/shrink_apk.py" "$apk" || \
-                echo "::warning::APK 瘦身跳过或失败，使用原始包"
+              # 收尾：无条件用仓库固定 key 重签（签名归一化，覆盖安装的前提），
+              # 顺带 strip 调试符号缩体积。签名无法保证时必须让构建失败——
+              # 绝不能产出签名不定的包，否则用户装的每个包签名都不一样。
+              python "$GITHUB_WORKSPACE/packaging/shrink_apk.py" "$apk"
+              echo "最终 APK 签名证书："
+              apksigner_bin=$(find "$ANDROID_SDK/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)
+              [ -n "$apksigner_bin" ] && "$apksigner_bin" verify --print-certs "$apk" | grep -i "SHA-256 digest" || true
 
               cp "$apk" "release_android/${ANDROID_PACKAGE_NAME}-${APK_VERSION}-${arch}.apk"
             done

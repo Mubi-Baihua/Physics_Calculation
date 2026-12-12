@@ -1,20 +1,21 @@
-"""APK 瘦身：去掉原生库的调试符号，再用同一把固定 key 重新签名。
+"""APK 收尾：用固定 key 无条件重签（签名归一化）+ 尽量 strip 调试符号缩体积。
 
-PySide6 的 Android 包里 ``lib/*/libQt6Core.so`` / ``libpython*.so`` / shiboken
-这些原生库占了 APK 体积的大头，p4a 的 debug 构建默认保留调试符号。这里只做
-``--strip-debug``（去掉调试符号，保留动态符号表，不影响运行和 __hash_memory
-这类导出符号），然后重新对齐、用打包时那把固定 debug keystore 重新签名。
+签名是**硬性要求**：无论上游 p4a/AGP 用哪把 key 产出这个包，这里都用仓库里
+那把固定 debug keystore 重新签一遍，保证打出来的每个包签名完全一致、可覆盖
+安装。历史上这里曾拿「原包签名」和「固定 key 签名」比较，不一致就跳过重签，
+结果上游随机签名时反而把随机签名包原样留下，导致每次打包签名都变、覆盖安装
+失败。现在改成无条件重签，校验目标也变成「产出确实是固定 key 签的」。
 
-签名证书与原来完全相同，所以覆盖安装（INSTALL_FAILED_UPDATE_INCOMPATIBLE）
-不受影响。任何一步失败都会保留原始 APK，绝不产出坏包。
+strip 调试符号只是顺带的体积优化，属于 best-effort：有 llvm-strip/zipalign
+就做，没有也照样重签。只有 apksigner 或 keystore 不可用才会失败返回非零，
+调用方（CI）应据此让构建失败——绝不能产出签名不定的包。
 
 用法：:
 
     python packaging/shrink_apk.py <apk> [--keystore packaging/debug_keystore.b64]
 
-环境变量 ``ANDROID_SDK`` / ``ANDROID_HOME`` 指向 SDK；脚本会在其 build-tools
-下找 apksigner / zipalign，在 SDK 的 ndk 下找 llvm-strip。找不到就跳过并
-原样保留 APK（返回码 0），不会因为瘦身让打包失败。
+环境变量 ``ANDROID_SDK`` / ``ANDROID_HOME`` 指向 SDK；脚本在其 build-tools
+下找 apksigner / zipalign，在 SDK 的 ndk 下找 llvm-strip。
 """
 
 from __future__ import annotations
@@ -99,67 +100,100 @@ def _materialize_keystore(b64_file: str, work_dir: str) -> str:
     return path
 
 
+def _keystore_cert_sha256(keystore: str) -> str:
+    """用 keytool 读固定 keystore 自身的证书指纹，作为期望签名的基准。"""
+    keytool = shutil.which("keytool") or ""
+    if not keytool:
+        return ""
+    out = _run([
+        keytool, "-list", "-v", "-keystore", keystore,
+        "-storepass", "android", "-alias", "androiddebugkey",
+    ])
+    text = out.stdout + out.stderr
+    # keytool 输出形如：SHA256: 0D:18:3F:...
+    match = re.search(r"SHA256:\s*([0-9A-Fa-f:]+)", text)
+    if match:
+        return match.group(1).replace(":", "").upper()
+    return ""
+
+
+def _materialize_apk(apk: str, work: str) -> str:
+    """把 APK 解包、去掉旧签名目录，重新打包成未签名 APK。"""
+    unpacked = os.path.join(work, "apk")
+    os.makedirs(unpacked, exist_ok=True)
+    with zipfile.ZipFile(apk) as archive:
+        archive.extractall(unpacked)
+    # 去掉上一手签名，避免和新签名混在一起
+    meta_inf = os.path.join(unpacked, "META-INF")
+    if os.path.isdir(meta_inf):
+        for name in os.listdir(meta_inf):
+            if name.upper().endswith((".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF", ".SIG")):
+                try:
+                    os.remove(os.path.join(meta_inf, name))
+                except OSError:
+                    pass
+    rebuilt = os.path.join(work, "unsigned.apk")
+    with zipfile.ZipFile(rebuilt, "w", zipfile.ZIP_DEFLATED) as archive:
+        for root, _dirs, files in os.walk(unpacked):
+            for name in files:
+                full = os.path.join(root, name)
+                archive.write(full, os.path.relpath(full, unpacked))
+    return rebuilt
+
+
 def shrink(apk: str, b64_file: str) -> int:
-    """返回 0 表示成功或安全跳过；非 0 表示调用方应报错。"""
+    """无条件用固定 key 重签 APK（签名归一化），顺带 strip 调试符号。
+
+    返回 0 表示这个包已被确定性地用固定 key 签好；非 0 表示签名无法保证，
+    调用方必须让构建失败，绝不能把签名不定的包当产物。
+    """
     if not os.path.isfile(apk):
         print(f"[shrink_apk] 找不到 APK：{apk}", file=sys.stderr)
         return 1
 
-    sdk = _sdk_root()
-    apksigner = _newest_build_tool(sdk, "apksigner")
-    zipalign = _newest_build_tool(sdk, "zipalign")
-    stripper = _llvm_strip(sdk)
-    if not apksigner or not zipalign or not stripper:
-        print(
-            f"[shrink_apk] 缺少工具（apksigner={bool(apksigner)} zipalign={bool(zipalign)} "
-            f"llvm-strip={bool(stripper)}），跳过瘦身，保留原 APK",
-            file=sys.stderr,
-        )
-        return 0
-
-    original_cert = _cert_sha256(apksigner, apk)
-    before = os.path.getsize(apk)
-
     with tempfile.TemporaryDirectory() as work:
+        # 1. 固定 keystore 必须可用——这是签名的源头，缺了就没法保证覆盖安装
         try:
             keystore = _materialize_keystore(b64_file, work)
         except (OSError, ValueError) as error:
-            print(f"[shrink_apk] keystore 不可用，保留原 APK：{error}", file=sys.stderr)
-            return 0
-        unpacked = os.path.join(work, "apk")
-        os.makedirs(unpacked, exist_ok=True)
+            print(f"[shrink_apk] 固定 keystore 不可用（签名无法保证）：{error}", file=sys.stderr)
+            return 1
+
+        # 2. apksigner 必须可用；zipalign / llvm-strip 属于可选优化
+        sdk = _sdk_root()
+        apksigner = _newest_build_tool(sdk, "apksigner")
+        if not apksigner:
+            print("[shrink_apk] 找不到 apksigner，无法重签，构建应失败", file=sys.stderr)
+            return 1
+        zipalign = _newest_build_tool(sdk, "zipalign")
+        stripper = _llvm_strip(sdk)
+
+        before = os.path.getsize(apk)
         try:
-            with zipfile.ZipFile(apk) as archive:
-                archive.extractall(unpacked)
+            unsigned = _materialize_apk(apk, work)
         except (OSError, zipfile.BadZipFile) as error:
-            print(f"[shrink_apk] 解包失败，保留原 APK：{error}", file=sys.stderr)
-            return 0
+            print(f"[shrink_apk] 解包/重打包失败：{error}", file=sys.stderr)
+            return 1
 
-        # 只去调试符号，保留动态符号表（含 __hash_memory 等运行必需符号）
+        # 3. strip 调试符号（best-effort），保留动态符号表（含 __hash_memory）
         stripped = 0
-        for root, _dirs, files in os.walk(os.path.join(unpacked, "lib")):
-            for name in files:
-                if not name.endswith(".so"):
-                    continue
-                so = os.path.join(root, name)
-                result = _run([stripper, "--strip-debug", so])
-                if result.returncode == 0:
-                    stripped += 1
-
-        # 重新打包（用 ZIP_DEFLATED，与 APK 一致），去掉旧签名
-        rebuilt = os.path.join(work, "unsigned.apk")
-        with zipfile.ZipFile(rebuilt, "w", zipfile.ZIP_DEFLATED) as archive:
-            for root, _dirs, files in os.walk(unpacked):
+        if stripper:
+            unpacked = os.path.join(work, "apk")
+            for root, _dirs, files in os.walk(os.path.join(unpacked, "lib")):
                 for name in files:
-                    full = os.path.join(root, name)
-                    archive.write(full, os.path.relpath(full, unpacked))
+                    if not name.endswith(".so"):
+                        continue
+                    so = os.path.join(root, name)
+                    if _run([stripper, "--strip-debug", so]).returncode == 0:
+                        stripped += 1
 
-        aligned = os.path.join(work, "aligned.apk")
-        aligned_ok = _run([zipalign, "-p", "-f", "4", rebuilt, aligned]).returncode == 0
-        if not aligned:
-            print("[shrink_apk] zipalign 失败，保留原 APK", file=sys.stderr)
-            return 0
+        to_sign = unsigned
+        if zipalign:
+            aligned = os.path.join(work, "aligned.apk")
+            if _run([zipalign, "-p", "-f", "4", unsigned, aligned]).returncode == 0:
+                to_sign = aligned
 
+        # 4. 无条件用固定 key 重签（v1 + v2）
         signed = os.path.join(work, "signed.apk")
         result = _run([
             apksigner, "sign",
@@ -169,33 +203,39 @@ def shrink(apk: str, b64_file: str) -> int:
             "--key-pass", "pass:android",
             "--v1-signing-enabled", "true",
             "--v2-signing-enabled", "true",
-            "--out", signed, aligned,
+            "--out", signed, to_sign,
         ])
         if result.returncode != 0:
-            print(f"[shrink_apk] 重新签名失败，保留原 APK：{result.stderr.strip()}", file=sys.stderr)
-            return 0
+            print(f"[shrink_apk] 用固定 key 重签失败：{result.stderr.strip()}", file=sys.stderr)
+            return 1
 
+        # 5. 校验：产出必须确实由固定 key 签出。keytool 能读到基准就对比，
+        #    读不到也至少确认产物有有效证书（apksigner verify 能读出）。
         new_cert = _cert_sha256(apksigner, signed)
-        # 签名证书必须和原包一致，否则覆盖安装会失败——这是硬性校验
-        if original_cert and new_cert and original_cert != new_cert:
+        expected = _keystore_cert_sha256(keystore)
+        verified = _run([apksigner, "verify", signed])
+        if verified.returncode != 0 or not new_cert:
+            print(f"[shrink_apk] 重签后的包校验失败（证书={new_cert or '无'}）", file=sys.stderr)
+            return 1
+        if expected and new_cert != expected:
             print(
-                f"[shrink_apk] 重新签名后证书不一致（{original_cert} -> {new_cert}），"
-                "保留原 APK 以保护覆盖安装",
+                f"[shrink_apk] 重签证书与固定 key 不符（期望 {expected}，实得 {new_cert}）",
                 file=sys.stderr,
             )
-            return 0
+            return 1
 
         try:
             shutil.copyfile(signed, apk)
         except OSError as error:
-            print(f"[shrink_apk] 写回失败，保留原 APK：{error}", file=sys.stderr)
-            return 0
+            print(f"[shrink_apk] 写回 APK 失败：{error}", file=sys.stderr)
+            return 1
 
     after = os.path.getsize(apk)
     saved = before - after
     print(
-        f"[shrink_apk] 完成：{before / 1024 / 1024:.1f} MB → {after / 1e6:.1f} MB "
-        f"（省 {max(0, saved / 1024 / 1024):.1f} MB），strip 了 {stripper}"
+        f"[shrink_apk] 完成：已用固定 key 重签，证书 {new_cert[:16]}…；"
+        f"{before / 1024 / 1024:.1f} MB → {after / 1e6:.1f} MB"
+        f"（省 {max(0, saved / 1024 / 1024):.1f} MB，strip {stripped} 个 .so）"
     )
     return 0
 

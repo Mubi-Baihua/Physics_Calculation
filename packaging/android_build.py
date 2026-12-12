@@ -183,14 +183,14 @@ def _restore_debug_keystore() -> bool:
     文件不存在就随机生成一把，于是新包与手机上旧包签名不一致，只能先卸载。
     这里无条件还原仓库自带的那一把，不再需要配置任何 Secret。
     """
-    b64 = os.environ.get("ANDROID_DEBUG_KEYSTORE_B64", "").strip()
-    if not b64:
-        source = os.path.join(os.path.dirname(os.path.abspath(__file__)), KEYSTORE_B64_FILE)
-        if not os.path.isfile(source):
-            print(f"[android_build] ::error::找不到固定签名文件 {source}", flush=True)
-            return False
-        with open(source, encoding="ascii") as stream:
-            b64 = stream.read().strip()
+    # 签名源唯一：仓库里那把固定 key。曾经允许环境变量/Secret 覆盖，一旦它和
+    # 仓库这份不是同一把，就会出现「两次打包签名不一致」，覆盖安装失败。
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), KEYSTORE_B64_FILE)
+    if not os.path.isfile(source):
+        print(f"[android_build] ::error::找不到固定签名文件 {source}", flush=True)
+        return False
+    with open(source, encoding="ascii") as stream:
+        b64 = stream.read().strip()
     try:
         data = base64.b64decode(b64, validate=True)
     except (ValueError, TypeError) as error:

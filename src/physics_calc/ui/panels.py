@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import copy
+import os
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from fractions import Fraction
 
-from PySide6.QtCore import QEvent, QRectF, QSettings, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, QSettings, QSize, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -103,6 +104,122 @@ def fit_dialog(dialog: QDialog, preferred_width: int = 460) -> None:
     dialog.resize(limit, max(140, dialog.sizeHint().height()))
 
 
+class MobileFileDialog(QDialog):
+    """手机端选 JSON 文件的对话框：纯 Qt 控件，绝不调系统文件选择器。
+
+    Android 上 ``QFileDialog`` 会启动系统的文件选择器 Activity，取消/关闭时
+    和 Qt 的事件循环冲突，右上的叉一点整个界面就卡死（上一版非模态 ``open()``
+    在真机上仍复现）。这里用 QListWidget 自己浏览目录，全程不离开 Qt 主线程：
+    点「上级」返回、点文件夹进入、点 .json 选中，右上角叉或返回键直接 reject。
+    """
+
+    def __init__(self, parent: QWidget | None, title: str, start_dir: str):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.selected_path = ""
+        self._dir = start_dir or os.path.expanduser("~")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+
+        self.path_label = QLabel()
+        self.path_label.setObjectName("MonoPath")
+        self.path_label.setWordWrap(True)
+        layout.addWidget(self.path_label)
+
+        self.list = QListWidget()
+        self.list.setObjectName("FileList")
+        self.list.itemDoubleClicked.connect(self._on_double_clicked)
+        self.list.itemClicked.connect(lambda _item: self.selection_changed())
+        layout.addWidget(self.list, 1)
+
+        nav = QHBoxLayout()
+        up = QPushButton("↑ 上级")
+        up.setObjectName("Small")
+        up.clicked.connect(self._go_up)
+        nav.addWidget(up)
+        nav.addStretch(1)
+        layout.addLayout(nav)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Open | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        # 让「打开」在没有选中 .json 时不可点，避免用户困惑
+        self._open_button = buttons.button(QDialogButtonBox.Open)
+        self._open_button.setEnabled(False)
+
+        self._load(self._dir)
+        fit_dialog(self, 420)
+
+    def _load(self, path: str) -> None:
+        """列出目录下的子文件夹和 .json 文件；读不到时降级到可访问目录。"""
+        path = os.path.abspath(path)
+        # 目录不可读（Android scoped storage 常见）：退到应用私有目录
+        if not os.path.isdir(path) or not os.access(path, os.R_OK):
+            for fallback in (
+                str(storage.user_dir()),
+                QStandardPaths.writableLocation(QStandardPaths.DownloadLocation),
+                os.path.expanduser("~"),
+                "/",
+            ):
+                if fallback and os.path.isdir(fallback) and os.access(fallback, os.R_OK):
+                    path = os.path.abspath(fallback)
+                    break
+        self._dir = path
+        self.path_label.setText(path)
+        self.list.clear()
+        self._open_button.setEnabled(False)
+        self.selected_path = ""
+        try:
+            entries = sorted(os.scandir(path), key=lambda entry: (not entry.is_dir(), entry.name.lower()))
+        except OSError as error:
+            item = QListWidgetItem(f"（无法读取：{error}）")
+            item.setFlags(Qt.NoItemFlags)
+            self.list.addItem(item)
+            return
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                item = QListWidgetItem(f"📁 {entry.name}")
+                item.setData(Qt.UserRole, ("dir", entry.path))
+                self.list.addItem(item)
+            elif entry.name.lower().endswith(".json"):
+                item = QListWidgetItem(entry.name)
+                item.setData(Qt.UserRole, ("file", entry.path))
+                self.list.addItem(item)
+
+    def _on_double_clicked(self, item: QListWidgetItem) -> None:
+        kind, path = item.data(Qt.UserRole)
+        if kind == "dir":
+            self._load(path)
+        else:
+            self.selected_path = path
+            self.accept()
+
+    def selection_changed(self) -> None:
+        """当前实现里单选不自动确认，保留给外部按需调用。"""
+        items = self.list.selectedItems()
+        if not items:
+            return
+        data = items[0].data(Qt.UserRole)
+        if data and data[0] == "file":
+            self.selected_path = data[1]
+            self._open_button.setEnabled(True)
+
+    def _go_up(self) -> None:
+        parent = os.path.dirname(self._dir.rstrip("/")) or "/"
+        self._load(parent)
+
+    def _accept(self) -> None:
+        if not self.selected_path:
+            self.selection_changed()
+        if self.selected_path:
+            self.accept()
+
+
 def _right(text: str) -> QTableWidgetItem:
     item = QTableWidgetItem(text)
     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -159,6 +276,7 @@ class InputPanel(QWidget):
         choice_row.addStretch(1)
         choice_row.addWidget(self.choice_host, 0)
         layout.addLayout(choice_row)
+        self.choice_row = choice_row
 
         # 手机键盘上的符号不好找，在输入框下面给一排快捷键
         self.keypad = QWidget()
@@ -243,9 +361,29 @@ class InputPanel(QWidget):
                 button.style().unpolish(button)
                 button.style().polish(button)
 
+    def set_mobile_order(self) -> None:
+        """手机端把输入区重排成：预览 → 符号行 → 按钮行 → 输入框（贴底）。
+
+        这样软键盘弹出时，输入框紧贴键盘上沿，两行按钮在输入框**上方**，
+        不会被键盘盖住，也不会互相遮挡。桌面端顺序不变。
+        """
+        layout = self.layout()
+        # 先把所有项摘出来（takeAt 只移除布局项，不销毁 widget/layout）
+        # 需要保留的引用：preview / choice_row / keypad / button_row / edit
+        while layout.count():
+            layout.takeAt(layout.count() - 1)
+        # 按新顺序放回；末尾不再加弹簧，输入区高度由内容决定
+        layout.addWidget(self.preview)
+        layout.addLayout(self.choice_row)
+        layout.addWidget(self.keypad)
+        layout.addLayout(self.button_row)
+        layout.addWidget(self.edit)
+
     def set_touch_mode(self, enabled: bool = True) -> None:
         """手机上把「计算」「语法」做成同样大小，并且够手指点。"""
         self.set_keypad_visible(enabled)
+        if enabled:
+            self.set_mobile_order()
         for button in (self.run_button, self.help_button, self.settings_button):
             # 动态属性交给 QSS 的 [touch="true"] 规则保证最小高度；polish 一次让
             # 样式立即生效，否则应用全局样式表时会把显式 minimumHeight 覆盖掉
