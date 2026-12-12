@@ -219,8 +219,14 @@ QPushButton#Key {{
     border-radius: {RADIUS}px;
     padding: 0;
     min-width: 26px;
+    min-height: 38px;
     font-size: 12pt;
     font-weight: 600;
+}}
+/* 样式表会重算 minimumSizeHint，单靠 setMinimumHeight() 会被它压回 20px；
+   手机上的大按钮必须由 QSS 自己保证高度，否则键盘一弹就被挤没。 */
+QPushButton#Primary[touch="true"], QPushButton#Secondary[touch="true"] {{
+    min-height: 32px;
 }}
 QPushButton#Key:hover {{
     background: {ACCENT_SOFT};

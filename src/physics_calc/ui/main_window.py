@@ -6,12 +6,13 @@ import os
 
 from fractions import Fraction
 
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDockWidget,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -272,7 +273,19 @@ class MainWindow(QMainWindow):
         self.statusBar().hide()
 
         self.mobile_stack = QStackedWidget()
-        self.setCentralWidget(self.mobile_stack)
+        # 安卓各版本对 ADJUST_RESIZE 的表现并不一致：有时窗口真被压小，有时软键盘
+        # 直接盖在 Qt 的界面上。这里在应用内留一条「键盘占位」——键盘多高就在
+        # 界面底下垫多高，把整页挤到键盘上沿，输入区连同快捷键、按钮不会被盖住。
+        keyboard_host = QWidget()
+        host_layout = QVBoxLayout(keyboard_host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.setSpacing(0)
+        host_layout.addWidget(self.mobile_stack, 1)
+        self.keyboard_spacer = QWidget()
+        self.keyboard_spacer.setObjectName("KeyboardSpacer")
+        self.keyboard_spacer.setFixedHeight(0)
+        host_layout.addWidget(self.keyboard_spacer, 0)
+        self.setCentralWidget(keyboard_host)
 
         main_page = QWidget()
         root = QVBoxLayout(main_page)
@@ -326,7 +339,19 @@ class MainWindow(QMainWindow):
 
         # 输入框贴着屏幕底部，键盘弹出时正好在键盘上方
         self.input_panel.edit.setFocus()
+        self._install_keyboard_guard()
+        QTimer.singleShot(0, self._fix_mobile_input_height)
         QTimer.singleShot(0, self._warm_up_mobile_pages)
+
+    def _fix_mobile_input_height(self) -> None:
+        """polish 之后按真实内容高度固定输入区，键盘弹出也不会被压扁。
+
+        QSS 会重算 minimumSizeHint，构造时设的最小高度可能偏小；这里在界面
+        显示后再量一次，把输入框、快捷键排、三个按钮的高度一次性锁住。
+        """
+        hint = self.input_panel.minimumSizeHint().height()
+        self.input_panel.setMinimumHeight(hint)
+        self.input_panel.setMaximumHeight(hint)
 
     def show_main_page(self) -> None:
         """从设置页回到主界面。"""
@@ -338,6 +363,43 @@ class MainWindow(QMainWindow):
         if self.mobile:
             self._apply_mobile_compact()
 
+    def _install_keyboard_guard(self) -> None:
+        """订阅软键盘矩形变化，键盘一弹出就把界面顶到键盘上沿。
+
+        只靠 Java 层的 ``SOFT_INPUT_ADJUST_RESIZE`` 不够：部分安卓版本会直接把
+        输入法盖在 Qt 的渲染面上，窗口高度根本不变，resizeEvent 也不触发。
+        Qt 的输入法会给出键盘矩形（或至少报告「可见」），这里用它驱动占位条。
+        """
+        im = QGuiApplication.inputMethod()
+        if im is not None:
+            for name in ("keyboardRectangleChanged", "visibleChanged"):
+                signal = getattr(im, name, None)
+                if signal is not None:
+                    signal.connect(self._on_keyboard_rect)
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is not None:
+            screen.availableGeometryChanged.connect(self._on_keyboard_rect)
+        QTimer.singleShot(0, self._on_keyboard_rect)
+
+    def _on_keyboard_rect(self) -> None:
+        """按软键盘实际高度设置底部占位，并同步紧凑排布。"""
+        if not hasattr(self, "keyboard_spacer"):
+            return
+        im = QGuiApplication.inputMethod()
+        rect = im.keyboardRectangle() if im is not None else None
+        keyboard = max(0, int(rect.height())) if rect is not None and not rect.isEmpty() else 0
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        screen_h = screen.geometry().height() if screen is not None else self.height()
+        if not keyboard and im is not None and im.isVisible():
+            # 少数平台只报「键盘可见」而不给矩形：按屏幕高度估一个
+            keyboard = round(screen_h * 0.42)
+        # 若系统已经把窗口压小了（ADJUST_RESIZE 生效），就扣掉这部分，别重复压缩
+        already = max(0, screen_h - self.height())
+        spacer = max(0, keyboard - already)
+        if spacer != self.keyboard_spacer.height():
+            self.keyboard_spacer.setFixedHeight(spacer)
+        self._apply_mobile_compact()
+
     def _apply_mobile_compact(self) -> None:
         """软键盘弹出后可用高度骤减：先让标签区让位，保证输入区整块可见。
 
@@ -346,8 +408,12 @@ class MainWindow(QMainWindow):
         """
         if not hasattr(self, "mobile_tabs"):
             return
-        height = self.centralWidget().height() if self.centralWidget() else self.height()
-        compact = height < 600
+        # 用窗口高度扣掉占位，比读 mobile_stack.height() 更及时：resizeEvent 里
+        # 布局还没重算，直接读子控件会拿到旧值。
+        height = self.height() - self.keyboard_spacer.height()
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        full = screen.geometry().height() if screen is not None else max(900, height)
+        compact = height < full * 0.72
         if compact == getattr(self, "_mobile_compact", None):
             return
         self._mobile_compact = compact
@@ -398,22 +464,17 @@ class MainWindow(QMainWindow):
     def _create_menus(self) -> None:
         bar = self.menuBar()
 
+        # 「文件」菜单只保留三份 JSON 的导入；打开目录 / 重新加载 / 恢复内置
+        # 这些旧项和数据目录操作都从菜单里去掉了，改由设置页与 F5 承担。
         file_menu = bar.addMenu("文件(&F)")
-        open_dir = QAction("打开数据目录", self)
-        open_dir.triggered.connect(self.open_data_dir)
-        file_menu.addAction(open_dir)
-        reload_action = QAction("重新加载数据 (F5)", self)
-        reload_action.setShortcut(QKeySequence("F5"))
-        reload_action.triggered.connect(self.reload_data)
-        file_menu.addAction(reload_action)
-        reset_action = QAction("用内置数据覆盖…", self)
-        reset_action.triggered.connect(self.reset_data)
-        file_menu.addAction(reset_action)
-        file_menu.addSeparator()
-        quit_action = QAction("退出", self)
-        quit_action.setShortcut(QKeySequence("Ctrl+Q"))
-        quit_action.triggered.connect(self.close)
-        file_menu.addAction(quit_action)
+        for name in ("formulas", "units", "variables"):
+            filename = storage.FILES[name]
+            action = QAction(f"导入 {filename}…", self)
+            action.setToolTip(f"从外部 JSON 文件导入并覆盖当前 {filename}")
+            action.triggered.connect(
+                lambda _checked=False, key=name: self.import_data(key)
+            )
+            file_menu.addAction(action)
 
         view_menu = bar.addMenu("视图(&V)")
         self.dock_actions: list[QAction] = []
@@ -463,6 +524,19 @@ class MainWindow(QMainWindow):
                     lambda _checked=False, key=letter: self.assign_current(key.lower())
                 )
                 self.addAction(shortcut)
+
+        # 这两项从「文件」菜单里移走了，但快捷键保留在窗口级：
+        # F5 仍能重新加载数据，Ctrl+Q 仍能退出。
+        reload_action = QAction(self)
+        reload_action.setShortcut(QKeySequence("F5"))
+        reload_action.setShortcutContext(Qt.WindowShortcut)
+        reload_action.triggered.connect(self.reload_data)
+        self.addAction(reload_action)
+        quit_action = QAction(self)
+        quit_action.setShortcut(QKeySequence("Ctrl+Q"))
+        quit_action.setShortcutContext(Qt.WindowShortcut)
+        quit_action.triggered.connect(self.close)
+        self.addAction(quit_action)
 
     def _connect(self) -> None:
         self.input_panel.env_source = lambda: (
@@ -895,7 +969,55 @@ class MainWindow(QMainWindow):
             return
         self.formula_panel.reload()
         self.unit_panel.reload()
+        if self.mobile:
+            self._fit_mobile_tables()
+        self._refresh_assignments()
         self.statusBar().showMessage("已重新加载数据。", 5000)
+
+    def import_data(self, name: str) -> None:
+        """从外部 JSON 导入 formulas/units/variables 中的一份。
+
+        先做一次完整的库结构校验（把导入内容与另外两份现有数据组合起来），
+        确认不会把界面搞崩才写进用户数据目录，写完立即重载让面板生效。
+        """
+        filename = storage.FILES[name]
+        start = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        if not start:
+            start = str(storage.user_dir())
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            f"导入 {filename}",
+            start,
+            "JSON 文件 (*.json);;所有文件 (*)",
+        )
+        if not path:
+            return
+
+        try:
+            data = storage.read_external(path)
+            # 结构校验：顶层对象之外的错误（缺字段、公式语法错等）在这里一次拦下
+            payloads = {key: storage.read_user(key) for key in storage.FILES}
+            payloads[name] = data
+            Library.from_dicts(payloads["units"], payloads["variables"], payloads["formulas"])
+        except (LibraryError, storage.DataError) as exc:
+            QMessageBox.warning(self, f"导入 {filename} 失败", f"文件未导入：\n{exc}")
+            return
+
+        answer = QMessageBox.question(
+            self,
+            f"导入 {filename}",
+            f"将用所选文件覆盖当前 {filename}，界面中对这份数据的修改会丢失。是否继续？",
+        )
+        if answer != QMessageBox.Yes:
+            return
+
+        try:
+            storage.write_imported(name, data)
+        except storage.DataError as exc:
+            QMessageBox.warning(self, f"导入 {filename} 失败", str(exc))
+            return
+        self.reload_data()
+        self.statusBar().showMessage(f"已导入 {filename}。", 6000)
 
     def reset_data(self) -> None:
         answer = QMessageBox.question(
@@ -911,6 +1033,9 @@ class MainWindow(QMainWindow):
             return
         self.formula_panel.reload()
         self.unit_panel.reload()
+        if self.mobile:
+            self._fit_mobile_tables()
+        self._refresh_assignments()
         self.statusBar().showMessage("已使用内置数据覆盖。", 5000)
 
     # -- 帮助 -------------------------------------------------------------

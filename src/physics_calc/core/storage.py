@@ -156,3 +156,35 @@ def reset_to_defaults() -> Path:
         stamps[name] = _digest(source)
     _save_stamps(directory, stamps)
     return directory
+
+
+def read_external(path: str | Path) -> dict:
+    """读取一份待导入的外部 JSON（只解析，不写盘）。
+
+    界面层会先拿这份数据做结构校验，确认无误后再调用 :func:`write_imported`。
+    """
+    source = Path(path)
+    try:
+        with source.open("r", encoding="utf-8") as fp:
+            data = json.load(fp)
+    except OSError as exc:
+        raise DataError(f"读取失败：{source}（{exc}）") from exc
+    except json.JSONDecodeError as exc:
+        raise DataError(f"JSON 格式错误（{source.name} 第 {exc.lineno} 行）：{exc.msg}") from exc
+    if not isinstance(data, dict):
+        raise DataError(f"{source.name} 的顶层必须是对象")
+    return data
+
+
+def write_imported(name: str, data: dict) -> Path:
+    """把校验过的外部数据写进用户目录，并标记为「自定义」。
+
+    戳记写成一个绝不会等于文件摘要的字符串：``ensure_user_files()`` 只在
+    ``用户文件摘要 == 戳记`` 时用新版内置数据覆盖，导入的内容因此永远不会被
+    升级时的内置数据悄悄换掉（和界面上手工编辑的行为一致）。
+    """
+    path = write_user(name, data)
+    stamps = _load_stamps(user_dir())
+    stamps[name] = "imported"
+    _save_stamps(user_dir(), stamps)
+    return path

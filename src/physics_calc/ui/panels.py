@@ -230,11 +230,16 @@ class InputPanel(QWidget):
         # 点击后才显形：桌面版界面里不占地方，手机上一眼能点到
         self.keypad.setVisible(enabled)
         for button in (self.run_button, self.help_button, self.settings_button):
+            # 动态属性交给 QSS 的 [touch="true"] 规则保证最小高度；polish 一次让
+            # 样式立即生效，否则应用全局样式表时会把显式 minimumHeight 覆盖掉
+            button.setProperty("touch", "true" if enabled else "false")
             button.setMinimumHeight(44 if enabled else 22)
             button.setSizePolicy(
                 QSizePolicy.Expanding if enabled else QSizePolicy.Minimum,
                 QSizePolicy.Fixed,
             )
+            button.style().unpolish(button)
+            button.style().polish(button)
         if enabled:
             # 三个按钮等分整行，尾部那根弹簧不再占位
             for index in range(3):
@@ -824,7 +829,8 @@ class HistoryPanel(QWidget):
         self.list.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.list, self._context_menu)  # 手机上长按等效于右键
 
-        self.empty = QLabel("还没有计算记录\n算一次就会出现在这里")
+        # 空历史记录时不显示任何占位文字，留一块干净的白板
+        self.empty = QLabel("")
         self.empty.setObjectName("HistoryEmpty")
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignCenter)
