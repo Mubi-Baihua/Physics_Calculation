@@ -39,7 +39,7 @@ class UnknownSymbol(SolveError):
 # ---------------------------------------------------------------------------
 Token = tuple[str, object]
 
-#: 函数名。三角函数默认按「度」算（初中物理的用法），写 ``rad`` 才按弧度
+#: 函数名。三角函数默认按「度」算，写 ``rad`` 才按弧度
 _FUNCTIONS = {"sqrt", "abs", "sin", "cos", "tan"}
 _TRIG = {"sin", "cos", "tan"}
 _RAD_WORDS = {"rad", "radian", "radians"}
@@ -123,7 +123,7 @@ def _snap(value: float) -> Fraction:
 def call_value(name: str, value: Fraction, mode: str = "") -> Fraction:
     """函数求值：``sqrt``、``abs``、``sin``/``cos``/``tan``。
 
-    三角函数默认按度算（初中物理的写法：``sin30`` 就是 sin 30°），
+    三角函数默认按度算（``sin30`` 就是 sin 30°），
     参数后面写 ``rad`` 才按弧度；``°`` 与 ``deg`` 都是「度」的显式写法。
     """
     if name == "abs":

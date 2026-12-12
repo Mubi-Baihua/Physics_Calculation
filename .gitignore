@@ -14,7 +14,7 @@ release_android/
 build_android/
 .pyside6_android_deploy/
 *.apk
-.shots/
+shots/
 
 # 本地调试签名（不进仓库）
 .android/

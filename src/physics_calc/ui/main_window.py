@@ -396,6 +396,10 @@ class MainWindow(QMainWindow):
         # 若系统已经把窗口压小了（ADJUST_RESIZE 生效），就扣掉这部分，别重复压缩
         already = max(0, screen_h - self.height())
         spacer = max(0, keyboard - already)
+        # 保险：无论输入法给出什么矩形，都给主界面留下足够高度。曾出现过某些
+        # 平台返回的矩形高得离谱（或屏幕/窗口高度单位不一致），把整页挤成 0，
+        # 结果「什么界面都看不到」。这里把占位封顶在窗口的一半，兜底。
+        spacer = min(spacer, max(0, self.height() // 2))
         if spacer != self.keyboard_spacer.height():
             self.keyboard_spacer.setFixedHeight(spacer)
         self._apply_mobile_compact()

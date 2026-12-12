@@ -1,4 +1,4 @@
-"""Physics Calculator —— 初中物理计算器。"""
+"""Physics Calculator —— 物理计算器。"""
 
 __version__ = "1.0.0"
 
