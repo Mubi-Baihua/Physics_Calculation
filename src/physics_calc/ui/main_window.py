@@ -6,7 +6,7 @@ import os
 
 from fractions import Fraction
 
-from PySide6.QtCore import QEvent, QSettings, QStandardPaths, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QRect, QSettings, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -279,9 +279,9 @@ class MainWindow(QMainWindow):
         self.statusBar().hide()
 
         self.mobile_stack = QStackedWidget()
-        # 安卓各版本对 ADJUST_RESIZE 的表现并不一致：有时窗口真被压小，有时软键盘
-        # 直接盖在 Qt 的界面上。这里在应用内留一条「键盘占位」——键盘多高就在
-        # 界面底下垫多高，把整页挤到键盘上沿，输入区连同快捷键、按钮不会被盖住。
+        # 软键盘交给系统 adjustResize 压缩窗口；只有在「键盘直接盖住窗口」的机型上
+        # 才补一条占位。占位长度按键盘与窗口的**实际重叠**算，避免与 adjustResize
+        # 重复补偿，把输入框顶到屏幕顶部、中间留出一大块空白。
         keyboard_host = QWidget()
         host_layout = QVBoxLayout(keyboard_host)
         host_layout.setContentsMargins(0, 0, 0, 0)
@@ -392,25 +392,50 @@ class MainWindow(QMainWindow):
             screen.availableGeometryChanged.connect(self._on_keyboard_rect)
         QTimer.singleShot(0, self._on_keyboard_rect)
 
+    @staticmethod
+    def _overlap_spacer(window: QRect, keyboard: QRect, window_height: int) -> int:
+        """键盘盖住窗口多少，就补多少占位；系统已 resize 时返回 0。
+
+        纯函数，便于直接验证各种坐标组合。封顶在窗口高度的一半，坐标基准异常
+        时也绝不把整页挤成 0。
+        """
+        if keyboard.isEmpty() or window.isEmpty():
+            return 0
+        top = max(window.top(), keyboard.top())
+        bottom = min(window.bottom(), keyboard.bottom())
+        if bottom <= top:
+            return 0
+        return min(bottom - top, max(0, window_height // 2))
+
     def _on_keyboard_rect(self) -> None:
-        """按软键盘实际高度设置底部占位，并同步紧凑排布。"""
+        """只在键盘真正盖住窗口时补占位，且只补被盖住的那一段。
+
+        以前用「键盘高度 −（屏幕高 − 窗口高）」估算，真机上两个高度的单位/基准
+        可能不一致：系统已经把窗口压到键盘上方了，却仍算出一大截占位，把输入区
+        顶到屏幕顶端、中间留出一大块空白。现在直接看键盘矩形与窗口矩形的交集，
+        重叠多少补多少；系统已 resize 时交集为 0，就一点都不补。
+        """
         if not hasattr(self, "keyboard_spacer"):
             return
         im = QGuiApplication.inputMethod()
         rect = im.keyboardRectangle() if im is not None else None
-        keyboard = max(0, int(rect.height())) if rect is not None and not rect.isEmpty() else 0
         screen = self.screen() or QGuiApplication.primaryScreen()
         screen_h = screen.geometry().height() if screen is not None else self.height()
-        if not keyboard and im is not None and im.isVisible():
-            # 少数平台只报「键盘可见」而不给矩形：按屏幕高度估一个
-            keyboard = round(screen_h * 0.42)
-        # 若系统已经把窗口压小了（ADJUST_RESIZE 生效），就扣掉这部分，别重复压缩
-        already = max(0, screen_h - self.height())
-        spacer = max(0, keyboard - already)
-        # 保险：无论输入法给出什么矩形，都给主界面留下足够高度。曾出现过某些
-        # 平台返回的矩形高得离谱（或屏幕/窗口高度单位不一致），把整页挤成 0，
-        # 结果「什么界面都看不到」。这里把占位封顶在窗口的一半，兜底。
-        spacer = min(spacer, max(0, self.height() // 2))
+
+        keyboard = QRect()
+        if rect is not None and not rect.isEmpty():
+            keyboard = rect
+        elif im is not None and im.isVisible():
+            # 少数平台只报「键盘可见」而不给矩形：估一个合理的键盘区域
+            h = round(screen_h * 0.38)
+            keyboard = QRect(0, screen_h - h, self.width(), h)
+
+        spacer = self._overlap_spacer(self.geometry(), keyboard, self.height())
+        # 兜底：真机上系统已用 adjustResize 把窗口压到键盘上方时，窗口高度会明显
+        # 小于整屏。这时键盘矩形无论给出什么坐标，都不能再补占位——否则重复补偿
+        # 会把输入区顶到屏幕顶端、中间留出一大块空白。宁可少补，也不顶飞界面。
+        if screen is not None and self.height() < screen_h * 0.9:
+            spacer = 0
         if spacer != self.keyboard_spacer.height():
             self.keyboard_spacer.setFixedHeight(spacer)
         self._apply_mobile_compact()
