@@ -240,6 +240,20 @@ QTabBar::tab:selected {{
     border-bottom: 2px solid {ACCENT};
 }}
 
+/* 手机上的四页标签栏在页面下方，选中线要画在上边缘，并且自成一条 */
+QTabWidget#MobileTabs QTabBar {{
+    background: {SURFACE};
+}}
+QTabWidget#MobileTabs QTabBar::tab {{
+    padding: 9px 10px;
+    border-bottom: none;
+    border-top: 2px solid transparent;
+}}
+QTabWidget#MobileTabs QTabBar::tab:selected {{
+    border-bottom: none;
+    border-top: 2px solid {ACCENT};
+}}
+
 /* -- 菜单 / 状态栏 ----------------------------------------------------- */
 QMenuBar {{
     background: transparent;

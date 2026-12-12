@@ -40,6 +40,7 @@ from ..core.command import (
 from ..core.library import Formula, from_si, get_library, to_si, var_name
 from ..core.numbers import format_decimal, fraction_text, parse_number
 from . import theme
+from .contextmenu import enable_long_press
 from .mathrender import MathDelegate
 
 
@@ -291,6 +292,7 @@ class ResultsPanel(QWidget):
         self.tree.setMinimumHeight(90)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
+        enable_long_press(self.tree, self._context_menu)  # 手机上长按等效于右键
         self.tree.itemSelectionChanged.connect(self._update_hint)
 
         header = self.tree.header()
@@ -554,6 +556,7 @@ class HistoryPanel(QWidget):
         self.list.itemActivated.connect(self._replay)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context_menu)
+        enable_long_press(self.list, self._context_menu)  # 手机上长按等效于右键
         layout.addWidget(self.list, 1)
 
         row = QHBoxLayout()
@@ -649,6 +652,7 @@ class FormulaPanel(QWidget):
         self.tree.setMinimumHeight(90)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
+        enable_long_press(self.tree, self._context_menu)  # 手机上长按等效于右键
         layout.addWidget(self.tree, 1)
 
         row = QHBoxLayout()
@@ -798,6 +802,7 @@ class UnitPanel(QWidget):
         self.table.setMinimumHeight(110)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
+        enable_long_press(self.table, self._context_menu)  # 手机上长按等效于右键
         self.table.doubleClicked.connect(self._insert_row)
         layout.addWidget(self.table, 1)
 

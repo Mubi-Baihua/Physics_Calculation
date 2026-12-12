@@ -7,13 +7,17 @@ import os
 from fractions import Fraction
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
     QDockWidget,
+    QFrame,
     QInputDialog,
     QMainWindow,
     QMessageBox,
+    QScrollArea,
+    QTabWidget,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -31,6 +35,7 @@ from ..core.library import (
     save_library,
     to_si,
 )
+from .contextmenu import is_mobile_platform
 from .panels import (
     AssignPanel,
     FormulaDialog,
@@ -85,9 +90,12 @@ class MainWindow(QMainWindow):
         self._state_restored = False
         # 截图 / 测试时可以关掉「记住布局」
         self.remember_layout = os.environ.get("PHYSICS_CALC_NO_STATE") != "1"
+        # 手机上不用可拖动的面板：固定成「标签区 / 计算 / 输入」三段
+        self.mobile = is_mobile_platform()
 
         self._create_panels()
-        self._create_docks()
+        if not self.mobile:
+            self._create_docks()
         self._create_menus()
         self._create_shortcuts()
         self._connect()
@@ -99,7 +107,10 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage("就绪。输入已知量后按回车键。", 6000)
 
-        self._build_layout()
+        if self.mobile:
+            self._build_mobile_layout()
+        else:
+            self._build_layout()
         self._restore_geometry()
 
     # -- 构建 -------------------------------------------------------------
@@ -111,16 +122,35 @@ class MainWindow(QMainWindow):
         self.unit_panel = UnitPanel()
         self.assign_panel = AssignPanel()
 
-        self.input_panel.setMinimumSize(300, 120)
-        self.results_panel.setMinimumSize(360, 180)
-        self.history_panel.setMinimumSize(220, 120)
-        self.formula_panel.setMinimumSize(280, 180)
-        self.unit_panel.setMinimumSize(280, 180)
-        self.assign_panel.setMinimumSize(240, 120)
+        if self.mobile:
+            # 手机上每块面板都要能挤进窄屏，最小尺寸交给外层布局决定
+            for panel in (
+                self.input_panel,
+                self.results_panel,
+                self.history_panel,
+                self.formula_panel,
+                self.unit_panel,
+                self.assign_panel,
+            ):
+                panel.setMinimumSize(0, 0)
+            self._narrow_result_columns()
+        else:
+            self.input_panel.setMinimumSize(300, 120)
+            self.results_panel.setMinimumSize(360, 180)
+            self.history_panel.setMinimumSize(220, 120)
+            self.formula_panel.setMinimumSize(280, 180)
+            self.unit_panel.setMinimumSize(280, 180)
+            self.assign_panel.setMinimumSize(240, 120)
 
         self.formula_panel.reload()
         self.unit_panel.reload()
         self._refresh_assignments()
+
+    def _narrow_result_columns(self) -> None:
+        """手机屏只有四百多 dp，「依据」之外的四列压窄，给算式留出空间。"""
+        header = self.results_panel.tree.header()
+        for column, width in ((0, 92), (1, 74), (2, 56), (3, 42)):
+            self.results_panel.tree.setColumnWidth(column, width)
 
     def _dock(self, panel: QWidget, title: str, name: str) -> QDockWidget:
         dock = QDockWidget(title, self)
@@ -167,6 +197,56 @@ class MainWindow(QMainWindow):
         self._apply_sizes()
         QTimer.singleShot(0, self._apply_sizes)
 
+    # -- 手机布局 ---------------------------------------------------------
+    @staticmethod
+    def _scroll(page: QWidget) -> QScrollArea:
+        """窄屏下让每个标签页能竖向滚动，控件不被压扁。"""
+        area = QScrollArea()
+        area.setWidget(page)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.viewport().setAutoFillBackground(False)
+        return area
+
+    def _build_mobile_layout(self) -> None:
+        """手机：上面一个四页标签区，中间计算结果，底部输入框。
+
+        没有任何可拖动的停靠面板——手指在窄屏上拖停靠条只会误操作。
+        """
+        # 手机上没地方放菜单栏和状态栏，语法说明走输入框旁的按钮
+        self.menuBar().hide()
+        self.statusBar().hide()
+
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(6, 6, 6, 6)
+        root.setSpacing(6)
+
+        self.mobile_tabs = QTabWidget()
+        self.mobile_tabs.setObjectName("MobileTabs")
+        # 标签栏放在这组页面的下方，手指够得着
+        self.mobile_tabs.setTabPosition(QTabWidget.South)
+        self.mobile_tabs.setDocumentMode(True)
+        self.mobile_tabs.setUsesScrollButtons(True)
+        # 键盘弹出会压缩整窗，给标签区留个下限，别被挤成一条
+        self.mobile_tabs.setMinimumHeight(150)
+        for panel, title in (
+            (self.assign_panel, "常量变量"),
+            (self.formula_panel, "公式"),
+            (self.unit_panel, "单位"),
+            (self.history_panel, "历史"),
+        ):
+            self.mobile_tabs.addTab(self._scroll(panel), title)
+
+        root.addWidget(self.mobile_tabs, 3)
+        root.addWidget(self.results_panel, 2)
+        root.addWidget(self.input_panel, 0)
+
+        # 输入框贴着屏幕底部，键盘弹出时正好在键盘上方
+        self.input_panel.edit.setFocus()
+
     def _apply_sizes(self) -> None:
         self.resizeDocks(
             [self.input_dock, self.results_dock, self.assign_dock],
@@ -199,22 +279,23 @@ class MainWindow(QMainWindow):
 
         view_menu = bar.addMenu("视图(&V)")
         self.dock_actions: list[QAction] = []
-        for dock in (
-            self.input_dock,
-            self.results_dock,
-            self.history_dock,
-            self.formula_dock,
-            self.unit_dock,
-            self.assign_dock,
-        ):
-            action = dock.toggleViewAction()
-            action.setText(dock.windowTitle())
-            view_menu.addAction(action)
-            self.dock_actions.append(action)
-        view_menu.addSeparator()
-        reset_layout = QAction("重置布局", self)
-        reset_layout.triggered.connect(self._build_layout)
-        view_menu.addAction(reset_layout)
+        if not self.mobile:
+            for dock in (
+                self.input_dock,
+                self.results_dock,
+                self.history_dock,
+                self.formula_dock,
+                self.unit_dock,
+                self.assign_dock,
+            ):
+                action = dock.toggleViewAction()
+                action.setText(dock.windowTitle())
+                view_menu.addAction(action)
+                self.dock_actions.append(action)
+            view_menu.addSeparator()
+            reset_layout = QAction("重置布局", self)
+            reset_layout.triggered.connect(self._build_layout)
+            view_menu.addAction(reset_layout)
 
         help_menu = bar.addMenu("帮助(&H)")
         help_action = QAction("语法说明", self)
@@ -609,10 +690,15 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if not self._state_restored:
             self._state_restored = True
-            if self.remember_layout:
+            if self.remember_layout and not self.mobile:
                 QTimer.singleShot(0, self._restore_state)
 
     def _restore_geometry(self) -> None:
+        if self.mobile:
+            # 真机上交给系统全屏；桌面上强制手机布局时保留窗口大小方便预览
+            if QGuiApplication.platformName().lower().startswith(("android", "ios")):
+                self.showMaximized()
+            return
         if not self.remember_layout:
             self.resize(1280, 840)
             return
@@ -634,7 +720,7 @@ class MainWindow(QMainWindow):
             self.restoreState(state)
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        if self.remember_layout:
+        if self.remember_layout and not self.mobile:
             settings = self._settings()
             settings.setValue("geometry", self.saveGeometry())
             settings.setValue("state", self.saveState())
