@@ -141,10 +141,9 @@ class MainWindow(QMainWindow):
         self.formula_panel = FormulaPanel()
         self.unit_panel = UnitPanel()
         self.assign_panel = AssignPanel()
-        # 手机端「设置」是独立的一页；桌面端把它装进对话框，内容完全一样
-        self.settings_page = SettingsPage(
-            show_open_dir=not self.mobile, show_import=bool(self.mobile)
-        )
+        # 手机端「设置」是独立的一页；桌面端把它装进对话框，内容完全一样，
+        # 三份 JSON 的导入也都在设置里（电脑端已经不再有「文件」菜单）
+        self.settings_page = SettingsPage(show_open_dir=not self.mobile)
 
         if self.mobile:
             # 手机上每块面板都要能挤进窄屏，最小尺寸交给外层布局决定
@@ -508,18 +507,8 @@ class MainWindow(QMainWindow):
     def _create_menus(self) -> None:
         bar = self.menuBar()
 
-        # 「文件」菜单只保留三份 JSON 的导入；打开目录 / 重新加载 / 恢复内置
-        # 这些旧项和数据目录操作都从菜单里去掉了，改由设置页与 F5 承担。
-        file_menu = bar.addMenu("文件(&F)")
-        for name in ("formulas", "units", "variables"):
-            filename = storage.FILES[name]
-            action = QAction(f"导入 {filename}…", self)
-            action.setToolTip(f"从外部 JSON 文件导入并覆盖当前 {filename}")
-            action.triggered.connect(
-                lambda _checked=False, key=name: self.import_data(key)
-            )
-            file_menu.addAction(action)
-
+        # 没有「文件」菜单：三份 JSON 的导入在设置里（和手机端同一份内容），
+        # 打开目录 / 重新加载 / 恢复内置数据也都在设置里，另有 F5 重载。
         view_menu = bar.addMenu("视图(&V)")
         self.dock_actions: list[QAction] = []
         if not self.mobile:
@@ -1019,7 +1008,7 @@ class MainWindow(QMainWindow):
         self._refresh_assignments()
         self.statusBar().showMessage("已重新加载数据。", 5000)
 
-    def import_data(self, name: str) -> None:
+    def import_data(self, name: str, *, parent: QWidget | None = None) -> None:
         """选一个外部 JSON 导入。手机上用纯 Qt 文件浏览器，绝不调系统选择器。
 
         Android 上 ``QFileDialog`` 会启动系统的文件选择器 Activity，取消或点
@@ -1032,24 +1021,27 @@ class MainWindow(QMainWindow):
         start = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
         if not start:
             start = str(storage.user_dir())
+        # 桌面端入口在设置窗口里，用设置窗口作父级，文件对话框才不会被它盖住
+        owner = parent if parent is not None else self
 
         if is_mobile_platform():
             from .panels import MobileFileDialog
 
-            dialog = MobileFileDialog(self, f"导入 {filename}", start)
+            dialog = MobileFileDialog(owner, f"导入 {filename}", start)
             if dialog.exec() == QDialog.Accepted and dialog.selected_path:
-                self._import_file(name, dialog.selected_path)
+                self._import_file(name, dialog.selected_path, parent=owner)
             return
 
         path, _ = QFileDialog.getOpenFileName(
-            self, f"导入 {filename}", start, "JSON 文件 (*.json);;所有文件 (*)"
+            owner, f"导入 {filename}", start, "JSON 文件 (*.json);;所有文件 (*)"
         )
         if path:
-            self._import_file(name, path)
+            self._import_file(name, path, parent=owner)
 
-    def _import_file(self, name: str, path: str) -> None:
+    def _import_file(self, name: str, path: str, *, parent: QWidget | None = None) -> None:
         """读文件、校验、确认、写盘、重载。选文件路径后统一走这里。"""
         filename = storage.FILES[name]
+        owner = parent if parent is not None else self
         try:
             data = storage.read_external(path)
             # 结构校验：顶层对象之外的错误（缺字段、公式语法错等）在这里一次拦下
@@ -1057,11 +1049,11 @@ class MainWindow(QMainWindow):
             payloads[name] = data
             Library.from_dicts(payloads["units"], payloads["variables"], payloads["formulas"])
         except (LibraryError, storage.DataError) as exc:
-            QMessageBox.warning(self, f"导入 {filename} 失败", f"文件未导入：\n{exc}")
+            QMessageBox.warning(owner, f"导入 {filename} 失败", f"文件未导入：\n{exc}")
             return
 
         answer = QMessageBox.question(
-            self,
+            owner,
             f"导入 {filename}",
             f"将用所选文件覆盖当前 {filename}，界面中对这份数据的修改会丢失。是否继续？",
         )
@@ -1071,7 +1063,7 @@ class MainWindow(QMainWindow):
         try:
             storage.write_imported(name, data)
         except storage.DataError as exc:
-            QMessageBox.warning(self, f"导入 {filename} 失败", str(exc))
+            QMessageBox.warning(owner, f"导入 {filename} 失败", str(exc))
             return
         self.reload_data()
         self.statusBar().showMessage(f"已导入 {filename}。", 6000)
@@ -1114,6 +1106,9 @@ class MainWindow(QMainWindow):
             dialog.openDirRequested.connect(self.open_data_dir)
             dialog.reloadRequested.connect(self.reload_data)
             dialog.resetRequested.connect(self.reset_data)
+            dialog.importRequested.connect(
+                lambda name, dlg=dialog: self.import_data(name, parent=dlg)
+            )
             self._settings_dialog = dialog
         self._settings_dialog.show()
         self._settings_dialog.raise_()

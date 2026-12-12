@@ -1793,7 +1793,7 @@ class SettingsPage(QWidget):
     openDirRequested = Signal()
     reloadRequested = Signal()
     resetRequested = Signal()
-    #: 手机端没有「文件」菜单，导入入口放到设置页里（参数是 JSON 的 key）
+    #: 两端都没有「文件」菜单，三份 JSON 的导入统一放在设置页（参数是 JSON 的 key）
     importRequested = Signal(str)
 
     def __init__(
@@ -1801,7 +1801,7 @@ class SettingsPage(QWidget):
         parent: QWidget | None = None,
         *,
         show_open_dir: bool = True,
-        show_import: bool = False,
+        show_import: bool = True,
     ) -> None:
         super().__init__(parent)
         from .. import CREDITS, FEEDBACK_EMAIL, GITHUB_URL, PROJECT_URL, __version__
@@ -1878,8 +1878,9 @@ class SettingsPage(QWidget):
         buttons_row.addStretch(1)
         layout.addLayout(buttons_row)
 
-        # -- 文件（手机端专用）---------------------------------------------
-        # 桌面端的这三项在「文件」菜单里；手机端菜单隐藏，挪到设置页里。
+        # -- 文件 ---------------------------------------------------------
+        # 电脑端和手机端都不再设「文件」菜单，三份 JSON 的导入统一放在这里，
+        # 两端设置页的内容因此完全一致。
         if show_import:
             layout.addWidget(self._divider())
             file_title = QLabel("文件")
@@ -1968,6 +1969,8 @@ class SettingsDialog(QDialog):
     openDirRequested = Signal()
     reloadRequested = Signal()
     resetRequested = Signal()
+    #: 与设置页一致：三份 JSON 的导入都在这里发出，电脑端由主窗口接住
+    importRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1983,6 +1986,7 @@ class SettingsDialog(QDialog):
         self.page.openDirRequested.connect(self.openDirRequested)
         self.page.reloadRequested.connect(self.reloadRequested)
         self.page.resetRequested.connect(self.resetRequested)
+        self.page.importRequested.connect(self.importRequested)
         layout.addWidget(self.page, 1)
 
         row = QHBoxLayout()
