@@ -144,7 +144,6 @@ class InputPanel(QWidget):
         self.preview = QLabel()
         self.preview.setObjectName("Preview")
         self.preview.setWordWrap(True)
-        self.preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.preview.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
 
         self.choice_host = QWidget()
@@ -225,10 +224,28 @@ class InputPanel(QWidget):
         edit.setCursorPosition(position + len(text))
         edit.setFocus()
 
+    def set_keypad_visible(self, enabled: bool = True) -> None:
+        """只控制快捷符号排的显隐，不改按钮尺寸。"""
+        self.keypad.setVisible(bool(enabled))
+
+    def set_desktop_mode(self) -> None:
+        """桌面端：符号排紧跟「语法」按钮，小方块；不显示「设置」（菜单里有）。"""
+        self.settings_button.hide()
+        # 把符号排并入按钮所在的那一行，位于语法之后
+        self.layout().removeWidget(self.keypad)
+        self.button_row.insertWidget(2, self.keypad)
+        self.keypad.setVisible(True)
+        for button in self.keypad.findChildren(type(self.run_button)):
+            if button.objectName() == "Key":
+                button.setProperty("compact", "true")
+                button.setMinimumHeight(28)
+                button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+                button.style().unpolish(button)
+                button.style().polish(button)
+
     def set_touch_mode(self, enabled: bool = True) -> None:
         """手机上把「计算」「语法」做成同样大小，并且够手指点。"""
-        # 点击后才显形：桌面版界面里不占地方，手机上一眼能点到
-        self.keypad.setVisible(enabled)
+        self.set_keypad_visible(enabled)
         for button in (self.run_button, self.help_button, self.settings_button):
             # 动态属性交给 QSS 的 [touch="true"] 规则保证最小高度；polish 一次让
             # 样式立即生效，否则应用全局样式表时会把显式 minimumHeight 覆盖掉
@@ -403,7 +420,7 @@ class ResultsPanel(QWidget):
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.tree, self._context_menu)  # 手机上长按等效于右键
-        self.tree.itemClicked.connect(self._copy_clicked)  # 单击一行即复制这一行
+        # 单击只选中，不复制；复制走右键菜单里的显式复制项
         self.tree.itemSelectionChanged.connect(self._update_hint)
 
         header = self.tree.header()
@@ -417,13 +434,12 @@ class ResultsPanel(QWidget):
         for column in (2, 4):
             self.tree.setItemDelegateForColumn(column, self._math)
 
-        self.placeholder = QLabel("")
+        self.placeholder = QLabel("还没有计算记录")
         self.placeholder.setObjectName("Placeholder")
         self.placeholder.setAlignment(Qt.AlignCenter)
 
         self.notes = QLabel()
         self.notes.setWordWrap(True)
-        self.notes.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.notes.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self.notes.setMaximumHeight(64)
 
@@ -431,7 +447,6 @@ class ResultsPanel(QWidget):
         self.warnings.setObjectName("Error")
         self.warnings.setStyleSheet(f"color: {theme.WARN}; font-weight: 700;")
         self.warnings.setWordWrap(True)
-        self.warnings.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.warnings.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self.warnings.setMaximumHeight(66)
 
@@ -477,7 +492,7 @@ class ResultsPanel(QWidget):
             self.set_formula_choices({})
             return
         if not self.rows:
-            self._show_placeholder("", error=False)
+            self._show_placeholder("还没有计算记录", error=False)
         else:
             self.placeholder.hide()
             self.tree.show()
@@ -549,7 +564,7 @@ class ResultsPanel(QWidget):
         self.warnings.setText("")
         self.warnings.setVisible(False)
         self.set_formula_choices({})
-        self._show_placeholder("", error=False)
+        self._show_placeholder("还没有计算记录", error=False)
 
     def _show_placeholder(self, text: str, *, error: bool) -> None:
         self.placeholder.setObjectName("Error" if error else "Placeholder")
@@ -606,12 +621,6 @@ class ResultsPanel(QWidget):
         window = self.window()
         if hasattr(window, "statusBar"):
             window.statusBar().showMessage(text, 6000)
-
-    def _copy_clicked(self, item: QTreeWidgetItem, _column: int = 0) -> None:
-        """单击结果行就复制这一行，和公式表、单位表的操作一致。"""
-        row = item.data(0, Qt.UserRole)
-        if isinstance(row, ResultRow):
-            self._flash(result_text(row))
 
     def _flash(self, text: str) -> None:
         QGuiApplication.clipboard().setText(text)
@@ -829,8 +838,7 @@ class HistoryPanel(QWidget):
         self.list.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.list, self._context_menu)  # 手机上长按等效于右键
 
-        # 空历史记录时不显示任何占位文字，留一块干净的白板
-        self.empty = QLabel("")
+        self.empty = QLabel("还没有计算记录")
         self.empty.setObjectName("HistoryEmpty")
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignCenter)
@@ -1004,7 +1012,7 @@ class FormulaPanel(QWidget):
         self.tree.setColumnWidth(0, 240)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.Interactive)
-        self.tree.itemClicked.connect(self._copy_item)
+        # 单击只选中，复制必须显式点「复制」按钮（或右键菜单）
         self.tree.currentItemChanged.connect(lambda *_args: None)
         self.tree.setMinimumHeight(90)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -1075,7 +1083,7 @@ class FormulaPanel(QWidget):
             row.setHidden(bool(keyword) and not visible)
 
     def _copy_item(self, item: QTreeWidgetItem, _column: int = 0) -> None:
-        """单击一条公式：直接把等式复制走。"""
+        """复制一条公式；只在点「复制」按钮或右键菜单时调用。"""
         formula = item.data(0, Qt.UserRole)
         if isinstance(formula, Formula):
             self.copied.emit(formula.equation)
@@ -1186,7 +1194,7 @@ class UnitPanel(QWidget):
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.table, self._context_menu)  # 手机上长按等效于右键
-        self.table.cellClicked.connect(self._copy_cell)
+        # 单击只选中，复制必须显式点「复制」按钮（或右键菜单）
         layout.addWidget(self.table, 1)
 
         row = QHBoxLayout()
@@ -1295,19 +1303,17 @@ class UnitPanel(QWidget):
             self.insertRequested.emit(symbol)
 
     def _copy_cell(self, row: int, column: int) -> None:
-        """单击任意一格：复制这一格的内容。"""
+        """复制一格的内容；只在点「复制」按钮或右键菜单时调用。"""
         item = self.table.item(row, column)
         if item is not None and item.text().strip():
             self.copied.emit(item.text())
             self._flash(f"已复制 {item.text()}")
 
     def _copy_current(self) -> None:
-        """「复制」按钮：复制当前选中那一格（没选就复制单位符号）。"""
-        row = self.table.currentRow()
-        column = self.table.currentColumn()
-        if row < 0 or column < 0:
-            column = 0
-        if row >= 0:
+        """「复制」按钮：复制当前选中那一格（没选就复制左上角第一格）。"""
+        row = max(0, self.table.currentRow())
+        column = max(0, self.table.currentColumn())
+        if self.table.item(row, column) is not None:
             self._copy_cell(row, column)
 
     def _flash(self, text: str) -> None:
@@ -1649,8 +1655,16 @@ class SettingsPage(QWidget):
     openDirRequested = Signal()
     reloadRequested = Signal()
     resetRequested = Signal()
+    #: 手机端没有「文件」菜单，导入入口放到设置页里（参数是 JSON 的 key）
+    importRequested = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None, *, show_open_dir: bool = True) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        show_open_dir: bool = True,
+        show_import: bool = False,
+    ) -> None:
         super().__init__(parent)
         from .. import CREDITS, FEEDBACK_EMAIL, GITHUB_URL, PROJECT_URL, __version__
 
@@ -1706,7 +1720,6 @@ class SettingsPage(QWidget):
         path = QLabel(str(storage.user_dir()))
         path.setObjectName("MonoPath")
         path.setWordWrap(True)
-        path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         path.setToolTip("公式、单位、常量的 JSON 数据就放在这里")
         layout.addWidget(path)
 
@@ -1726,6 +1739,23 @@ class SettingsPage(QWidget):
             buttons_row.addWidget(button)
         buttons_row.addStretch(1)
         layout.addLayout(buttons_row)
+
+        # -- 文件（手机端专用）---------------------------------------------
+        # 桌面端的这三项在「文件」菜单里；手机端菜单隐藏，挪到设置页里。
+        if show_import:
+            layout.addWidget(self._divider())
+            file_title = QLabel("文件")
+            file_title.setObjectName("Section")
+            layout.addWidget(file_title)
+            for key in ("formulas", "units", "variables"):
+                filename = storage.FILES[key]
+                button = QPushButton(f"导入 {filename}…")
+                button.setObjectName("Small")
+                button.setToolTip(f"从外部 JSON 文件导入并覆盖当前 {filename}")
+                button.clicked.connect(
+                    lambda _checked=False, name=key: self.importRequested.emit(name)
+                )
+                layout.addWidget(button)
 
         if CREDITS:
             layout.addWidget(self._divider())
@@ -1771,8 +1801,8 @@ class SettingsPage(QWidget):
             link.setOpenExternalLinks(True)
             link.setTextInteractionFlags(Qt.TextBrowserInteraction)
         else:
+            # 非网址（邮箱等）只是展示，不允许拖选
             link = QLabel(value)
-            link.setTextInteractionFlags(Qt.TextSelectableByMouse)
         link.setObjectName("Link")
         link.setWordWrap(True)
         line.addWidget(link, 1)
@@ -1849,6 +1879,8 @@ class HelpDialog(QDialog):
         self.view = QTextBrowser()
         self.view.setObjectName("HelpView")
         self.view.setOpenExternalLinks(True)
+        # 帮助正文不许拖选；只保留链接可点（用户要的网址等例外）
+        self.view.setTextInteractionFlags(Qt.LinksAccessibleByMouse)
         self.view.setHtml(text)
         layout.addWidget(self.view, 1)
 

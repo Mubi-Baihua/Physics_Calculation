@@ -84,7 +84,7 @@ HELP_TEXT = """<b>输入规则</b>
 </ul>
 <b>计算</b>：按回车键。<b>Ctrl+Shift+字母</b>（也认 Ctrl+Alt+字母）可将选中的结果赋给一个字母——字母变量一律小写，按下的快捷键是大写也会自动转成小写；该字母在输入中被引用时参与计算。
 <br><b>手机</b>：输入框下面有一排 <code>+ − × ÷ = ( ) √</code>，点一下插到光标处，不用在键盘里翻符号。
-<br><b>公式表 / 单位表</b>：<b>单击一条就直接复制</b>到剪贴板（也可点「复制」按钮），单击、双击都不会改动输入框；需要填进输入框请点「插入」。
+<br><b>公式表 / 单位表</b>：单击只选中，<b>点「复制」按钮才复制</b>到剪贴板（右键/长按菜单里也有复制项）；单击、双击都不会改动输入框，需要填进输入框请点「插入」。
 """
 
 
@@ -142,7 +142,9 @@ class MainWindow(QMainWindow):
         self.unit_panel = UnitPanel()
         self.assign_panel = AssignPanel()
         # 手机端「设置」是独立的一页；桌面端把它装进对话框，内容完全一样
-        self.settings_page = SettingsPage(show_open_dir=not self.mobile)
+        self.settings_page = SettingsPage(
+            show_open_dir=not self.mobile, show_import=bool(self.mobile)
+        )
 
         if self.mobile:
             # 手机上每块面板都要能挤进窄屏，最小尺寸交给外层布局决定
@@ -160,7 +162,11 @@ class MainWindow(QMainWindow):
             # 「计算」和「语法」在手机上做成同样大小，手指好点
             self.input_panel.set_touch_mode(True)
         else:
-            self.input_panel.setMinimumSize(320, 110)
+            # 电脑端把快捷符号（+ − × ÷ = ( ) √）排在「语法」右边，紧凑小方块
+            self.input_panel.set_desktop_mode()
+            # 符号排并入按钮行后，输入条只要一条的高度，不往下拉伸占满底部
+            self.input_panel.setMinimumSize(320, 0)
+            self.input_panel.setMaximumHeight(self.input_panel.sizeHint().height())
             self.results_panel.setMinimumSize(340, 160)
             self.history_panel.setMinimumSize(200, 110)
             self.formula_panel.setMinimumSize(250, 160)
@@ -331,8 +337,13 @@ class MainWindow(QMainWindow):
         bar.addStretch(1)
         title = QLabel("设置")
         title.setObjectName("SectionTitle")
+        title.setAlignment(Qt.AlignCenter)
         bar.addWidget(title)
         bar.addStretch(1)
+        # 右侧补一个与「返回」等宽的占位，标题才真正落在整条栏的正中
+        right_pad = QWidget()
+        right_pad.setFixedWidth(back_button.sizeHint().width())
+        bar.addWidget(right_pad)
         page_layout.addLayout(bar)
         page_layout.addWidget(self._scroll(self.settings_page), 1)
         self.mobile_stack.addWidget(settings_host)
@@ -463,6 +474,7 @@ class MainWindow(QMainWindow):
             [250, 470, 265, 265],
             Qt.Horizontal,
         )
+        # 符号排已并入按钮行，输入条保持一条的紧凑高度，不占满底部
         self.resizeDocks([self.history_dock, self.input_dock], [640, 132], Qt.Vertical)
 
     def _create_menus(self) -> None:
@@ -571,6 +583,7 @@ class MainWindow(QMainWindow):
         self.settings_page.openDirRequested.connect(self.open_data_dir)
         self.settings_page.reloadRequested.connect(self.reload_data)
         self.settings_page.resetRequested.connect(self.reset_data)
+        self.settings_page.importRequested.connect(self.import_data)
 
     # -- 返回键 -----------------------------------------------------------
     def _install_back_handler(self) -> None:
@@ -860,7 +873,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"已插入单位 {symbol}。", 4000)
 
     def copy_to_clipboard(self, text: str) -> None:
-        """公式表、单位表里单击一条就复制到剪贴板。"""
+        """公式表、单位表点「复制」按钮时写剪贴板。"""
         text = (text or "").strip()
         if not text:
             return

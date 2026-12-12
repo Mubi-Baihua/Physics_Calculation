@@ -228,6 +228,14 @@ QPushButton#Key {{
 QPushButton#Primary[touch="true"], QPushButton#Secondary[touch="true"] {{
     min-height: 32px;
 }}
+/* 桌面端：符号排挤在语法按钮右边，固定小方块，不占满整行 */
+QPushButton#Key[compact="true"] {{
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 28px;
+    max-height: 28px;
+    font-size: 10pt;
+}}
 QPushButton#Key:hover {{
     background: {ACCENT_SOFT};
     border-color: {ACCENT};
