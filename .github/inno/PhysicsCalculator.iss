@@ -49,6 +49,8 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+; 安装程序自身的文件图标（7 档尺寸，由 tools/make_icon.py 从 LOGO 生成）
+SetupIconFile={#RepoRoot}\packaging\app.ico
 VersionInfoVersion={#MyAppVersion}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}

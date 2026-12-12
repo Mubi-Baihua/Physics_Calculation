@@ -78,6 +78,35 @@ python run.py
 python -m physics_calc
 ```
 
+想在电脑上预览手机界面（三段式固定布局，窗口按 411×914 打开）：
+
+```bash
+python run_mobile.py          # 等价于 python run.py --mobile
+```
+
+Windows 上也可以直接双击 `run_mobile.bat`。真机（Android/iOS）启动时自动使用同一套手机布局，无需传参。
+
+## 图标
+
+`LOGO/Physics_Calculation.png`（1024×1024，带透明通道）是母版，各处图标都从它派生：
+
+| 出现位置 | 实际使用的文件 |
+| --- | --- |
+| 窗口标题栏、任务栏、任务切换器 | `src/physics_calc/data/app.ico`（16/24/32/48/64/128/256 七档） |
+| exe 文件图标、桌面与开始菜单快捷方式 | Nuitka `--windows-icon-from-ico=packaging/app.ico` |
+| 安装程序自身、控制面板里的卸载项 | Inno Setup `SetupIconFile` → `packaging/app.ico` |
+| Android 桌面图标 | `src/physics_calc/data/logo.png`（buildozer `icon.filename`） |
+
+换 logo 后重新生成这三份文件即可：
+
+```bash
+python tools/make_icon.py LOGO/Physics_Calculation.png packaging/app.ico
+cp LOGO/Physics_Calculation.png src/physics_calc/data/logo.png
+cp packaging/app.ico src/physics_calc/data/app.ico
+```
+
+`tools/make_icon.py` 会把母版降采样成七档，按 ICO 容器格式拼进一个文件——只用 256px 单张时，任务栏那 16px 会明显发虚。
+
 ## 数据文件
 
 首次运行自动生成：

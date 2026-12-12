@@ -49,6 +49,9 @@ from .panels import (
 
 LAYOUT_VERSION = 3
 
+#: 桌面上预览手机界面时的窗口尺寸，接近主流手机的逻辑分辨率
+MOBILE_PREVIEW = (411, 914)
+
 HELP_TEXT = """<b>输入规则</b>
 <ul>
 <li><b>逗号</b>：分隔多个已知量，例如 <code>U=6V,R=4Ω</code>。空格仅用于视觉分隔，不影响解析。</li>
@@ -71,7 +74,7 @@ HELP_TEXT = """<b>输入规则</b>
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, *, mobile: bool | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Physics Calculator")
         self.setDockNestingEnabled(True)
@@ -91,7 +94,7 @@ class MainWindow(QMainWindow):
         # 截图 / 测试时可以关掉「记住布局」
         self.remember_layout = os.environ.get("PHYSICS_CALC_NO_STATE") != "1"
         # 手机上不用可拖动的面板：固定成「标签区 / 计算 / 输入」三段
-        self.mobile = is_mobile_platform()
+        self.mobile = is_mobile_platform() if mobile is None else mobile
 
         self._create_panels()
         if not self.mobile:
@@ -695,9 +698,15 @@ class MainWindow(QMainWindow):
 
     def _restore_geometry(self) -> None:
         if self.mobile:
-            # 真机上交给系统全屏；桌面上强制手机布局时保留窗口大小方便预览
+            # 真机上交给系统全屏；桌面上按手机比例开一个小窗，用来预览
             if QGuiApplication.platformName().lower().startswith(("android", "ios")):
                 self.showMaximized()
+                return
+            self.setWindowTitle("Physics Calculator — 手机界面预览")
+            self.resize(MOBILE_PREVIEW[0], MOBILE_PREVIEW[1])
+            screen = self.screen() or QGuiApplication.primaryScreen()
+            if screen is not None:
+                self.move(screen.availableGeometry().center() - self.rect().center())
             return
         if not self.remember_layout:
             self.resize(1280, 840)

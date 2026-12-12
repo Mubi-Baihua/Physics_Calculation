@@ -23,4 +23,4 @@ where = ["src"]
 include = ["physics_calc*"]
 
 [tool.setuptools.package-data]
-physics_calc = ["data/*.json"]
+physics_calc = ["data/*.json", "data/*.png", "data/*.ico"]

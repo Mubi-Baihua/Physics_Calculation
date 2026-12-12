@@ -116,6 +116,7 @@ jobs:
             --output-filename="$env:APP_NAME" `
             --output-folder-name=main `
             --windows-console-mode=disable `
+            --windows-icon-from-ico=packaging/app.ico `
             --include-package=physics_calc `
             --include-package-data=physics_calc `
             --noinclude-data-files="tests/*" `
@@ -450,6 +451,9 @@ jobs:
               "version": os.environ["APK_VERSION"],
               "source.include_exts": "py,png,jpg,kv,atlas,qml,js,json",
               "source.exclude_dirs": "deployment,__pycache__,.buildozer",
+              # 桌面图标：p4a 会用这张 png 生成各密度的 mipmap；
+              # logo.png 同时是程序运行时的窗口图标，所以放在包内 data 里
+              "icon.filename": "physics_calc/data/logo.png",
               # SDK 组件由上面的「准备 Android SDK」提前装好；关掉 buildozer 的
               # sdkmanager --update / platform-tools 更新，少两个最容易失败的网络步骤
               "android.skip_update": "True",

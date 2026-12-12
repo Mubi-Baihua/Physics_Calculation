@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import __version__
@@ -30,8 +31,16 @@ def _load_data() -> tuple[Library | None, str | None]:
     return library, message
 
 
-def main() -> int:
-    app = QApplication(sys.argv)
+def main(argv: list[str] | None = None) -> int:
+    """``--mobile`` 用手机布局启动，方便在桌面上预览 / 调试手机界面。"""
+    args = list(sys.argv if argv is None else argv)
+    mobile = "--mobile" in args
+    if mobile:
+        # LongPress 与手机布局都读这两个变量，桌面调试时一并打开
+        os.environ["PHYSICS_CALC_MOBILE"] = "1"
+        os.environ.setdefault("PHYSICS_CALC_TOUCH", "1")
+
+    app = QApplication(args)
     app.setApplicationName("Physics Calculator")
     app.setApplicationVersion(__version__)
     app.setOrganizationName("Physics Calculator")
@@ -43,6 +52,14 @@ def main() -> int:
     font.setPointSize(10)
     app.setFont(font)
     app.setStyleSheet(QSS)
+
+    # 标题栏、任务栏、任务切换器都用同一套图标：优先 ico（含 16–256 各档，
+    # 小尺寸不会糊），没有就退回 png。两张图都跟着 data 目录一起打包。
+    for name in ("app.ico", "logo.png"):
+        icon_file = storage.bundled_dir() / name
+        if icon_file.exists():
+            app.setWindowIcon(QIcon(str(icon_file)))
+            break
 
     library, problem = _load_data()
     if library is None:
@@ -61,6 +78,6 @@ def main() -> int:
             f"数据目录：{storage.user_dir()}",
         )
 
-    window = MainWindow()
+    window = MainWindow(mobile=True if mobile else None)
     window.show()
     return app.exec()
