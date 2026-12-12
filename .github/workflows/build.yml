@@ -440,13 +440,67 @@ jobs:
           echo '--- pysidedeploy.spec 关键项 ---'
           grep -nE "^(title|ndk_path|sdk_path|wheel_pyside|wheel_shiboken|arch)" pysidedeploy.spec || true
 
+      # buildozer 在 install_platform 阶段会自己动 SDK（下载 build-tools、检查 aidl、
+      # 列可下载包）。这些动作在 GitHub 运行器上经常是失败点，但报错只有一两行，
+      # 混在几百行日志里很难看见。这里先把它们单独跑一遍并打印结果，
+      # 编译失败时就能立刻判断是「SDK 环境不满足」还是「配方/编译出错」。
+      - name: SDK 自检
+        run: |
+          SDK="$ANDROID_SDK"
+          echo "build-tools 目录："
+          ls "$SDK/build-tools" 2>&1 || true
+
+          echo
+          echo "逐个执行 aidl（buildozer 要求它存在且返回码为 1）："
+          for v in $(ls "$SDK/build-tools" 2>/dev/null); do
+            aidl="$SDK/build-tools/$v/aidl"
+            if [ -x "$aidl" ]; then
+              set +e
+              "$aidl" > /dev/null 2>&1
+              rc=$?
+              set -e
+              echo "  $v -> aidl 返回码 $rc"
+            else
+              echo "  $v -> 没有可执行的 aidl"
+            fi
+          done
+
+          echo
+          echo "sdkmanager："
+          for bin in "$SDK/tools/bin/sdkmanager" "$SDK/cmdline-tools/latest/bin/sdkmanager"; do
+            if [ -x "$bin" ]; then
+              echo "  使用 $bin"
+              "$bin" --version 2>&1 | head -3 || true
+            else
+              echo "  找不到 $bin"
+            fi
+          done
+
+          echo
+          echo "NDK："
+          ls "$ANDROID_SDK/ndk" 2>&1 || true
+          grep -E "^android\.(sdk_path|ndk_path|api|minapi|ndk_api|archs)" build_android/buildozer.spec || true
+
       - name: 编译 APK
         working-directory: build_android
         env:
           VIRTUAL_ENV: ${{ github.workspace }}/.venv_android
+          # 部署工具在本进程内会设这个变量，我们分了两步执行，必须自己补上，
+          # 否则 p4a 遇到前置依赖会去 input() 询问
+          PYTHONFORANDROID_PREREQUISITES_INSTALL_INTERACTIVE: '0'
         run: |
-          set -o pipefail
-          python -m buildozer android debug 2>&1 | tee build.log
+          set +e
+          # -v 打开 buildozer 的详细日志（同时给 p4a 加上 --debug），
+          # 失败时才能看出卡在哪一步
+          python -m buildozer -v android debug 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo
+            echo "======== buildozer 退出码 $status，日志最后 60 行 ========"
+            tail -n 60 build.log
+            echo "======== 日志结束 ========"
+          fi
+          exit "$status"
 
       # 部署工具会吞异常，这里必须自己确认产物真的存在
       - name: 收集 APK
