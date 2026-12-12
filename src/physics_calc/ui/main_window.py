@@ -24,9 +24,12 @@ from ..core.library import (
     Formula,
     Library,
     LibraryError,
+    from_si,
     get_library,
     reload_library,
+    resolve_unit,
     save_library,
+    to_si,
 )
 from .panels import (
     AssignPanel,
@@ -39,7 +42,7 @@ from .panels import (
     UnitPanel,
 )
 
-LAYOUT_VERSION = 2
+LAYOUT_VERSION = 3
 
 HELP_TEXT = """<b>输入规则</b>
 <ul>
@@ -115,7 +118,7 @@ class MainWindow(QMainWindow):
 
         self.formula_panel.reload()
         self.unit_panel.reload()
-        self.assign_panel.set_assignments([])
+        self._refresh_assignments()
 
     def _dock(self, panel: QWidget, title: str, name: str) -> QDockWidget:
         dock = QDockWidget(title, self)
@@ -135,7 +138,7 @@ class MainWindow(QMainWindow):
         self.history_dock = self._dock(self.history_panel, "历史记录", "dockHistory")
         self.formula_dock = self._dock(self.formula_panel, "公式表", "dockFormula")
         self.unit_dock = self._dock(self.unit_panel, "单位表", "dockUnit")
-        self.assign_dock = self._dock(self.assign_panel, "被赋值的字母", "dockAssign")
+        self.assign_dock = self._dock(self.assign_panel, "常量与变量", "dockAssign")
 
     def _build_layout(self) -> None:
         for dock in (
@@ -244,8 +247,9 @@ class MainWindow(QMainWindow):
         self.unit_panel.addRequested.connect(self.add_unit)
         self.unit_panel.deleteRequested.connect(self.delete_unit)
         self.unit_panel.insertRequested.connect(self._insert_unit)
-        self.unit_panel.gravityRequested.connect(self.edit_gravity)
         self.results_panel.choiceRequested.connect(self._on_formula_choice)
+        self.assign_panel.constantChanged.connect(self.edit_constant)
+        self.assign_panel.variableAdded.connect(self.add_variable)
         self.assign_panel.removeRequested.connect(self._remove_assignment)
         self.assign_panel.clearRequested.connect(self._clear_assignments)
 
@@ -253,9 +257,14 @@ class MainWindow(QMainWindow):
     def _assigned_values(self) -> dict[str, Fraction]:
         return {letter: item.value_si for letter, item in self.assigned.items()}
 
+    def _assigned_units(self) -> dict[str, str]:
+        return {letter: item.unit for letter, item in self.assigned.items() if item.unit}
+
     def submit(self, text: str, *, remember: bool = True) -> None:
         try:
-            command = parse_command(text, self._assigned_values(), self.choices)
+            command = parse_command(
+                text, self._assigned_values(), self.choices, self._assigned_units()
+            )
         except Exception as exc:  # noqa: BLE001
             self.statusBar().showMessage(f"解析失败：{exc}", 8000)
             return
@@ -264,6 +273,10 @@ class MainWindow(QMainWindow):
         outcome = run_command(command, self._assigned_values(), self.preferred)
         self.results_panel.show_outcome(outcome)
         self.input_panel.refresh_preview()
+        # 输入里新定义的字母变量（x=1A）落到「变量」面板，后续可直接引用
+        if command.variables and not outcome.error:
+            self.assigned.update(command.variables)
+            self._refresh_assignments()
         if outcome.error:
             self.statusBar().showMessage(outcome.error, 10000)
             return
@@ -310,16 +323,95 @@ class MainWindow(QMainWindow):
             return
         if row.value_si is None:
             return
-        self.assigned[letter] = Assignment(letter, row.value_si, row.dimension)
+        self.assigned[letter] = Assignment(
+            letter, row.value_si, unit=row.unit, dimension=row.dimension
+        )
         self._refresh_assignments()
         unit = f" {row.unit}" if row.unit else ""
         self.statusBar().showMessage(
             f"已将 {letter} 设为 {row.decimal}{unit}；在输入中引用该字母时生效。", 6000
         )
 
+    def add_variable(self, letter: str, value_text: str, unit_text: str) -> None:
+        """在「变量」面板里添加或改写一个字母变量。"""
+        if len(letter) != 1 or not letter.isascii() or not letter.isalpha():
+            self.statusBar().showMessage("变量名只能是一个英文字母。", 5000)
+            return
+        if letter in get_library().constants():
+            self.statusBar().showMessage(
+                f"{letter} 是常量，请直接修改常量表中的数值。", 5000
+            )
+            return
+        try:
+            value = parse_number(value_text.strip())
+        except ValueError:
+            self.statusBar().showMessage(f"「{value_text.strip()}」不是有效数值。", 5000)
+            return
+        unit = unit_text.strip()
+        if unit:
+            matched = resolve_unit(unit, list(get_library().units))
+            if not matched:
+                self.statusBar().showMessage(f"单位「{unit}」不存在。", 5000)
+                return
+            unit = matched[0]
+        dimension = get_library().units[unit].dimension if unit else ""
+        self.assigned[letter] = Assignment(
+            letter,
+            to_si(value, unit) if unit else value,
+            unit=unit,
+            dimension=dimension,
+        )
+        self.assign_panel.clear_editors()
+        self._refresh_assignments()
+        suffix = f" {unit}" if unit else ""
+        self.statusBar().showMessage(
+            f"已设 {letter} = {format_decimal(value)}{suffix}。", 6000
+        )
+
     def _refresh_assignments(self) -> None:
+        library = get_library()
+        constants = [
+            (
+                item.symbol,
+                item.name,
+                from_si(item.value, library.default_unit(item.dimension)),
+                library.default_unit(item.dimension),
+            )
+            for item in library.constant_items()
+            if item.value is not None
+        ]
+        self.assign_panel.set_constants(constants)
         items = [self.assigned[key] for key in sorted(self.assigned)]
         self.assign_panel.set_assignments(items)
+
+    def edit_constant(self, symbol: str, text: str) -> None:
+        """修改常量（如重力系数 g）的值，写回用户数据后立即生效。"""
+        variable = get_library().variables.get(symbol)
+        if variable is None:
+            return
+        try:
+            value = parse_number(text.strip())
+        except ValueError:
+            self._refresh_assignments()
+            self.statusBar().showMessage(f"「{text.strip()}」不是有效数值。", 5000)
+            return
+        if value <= 0:
+            self._refresh_assignments()
+            self.statusBar().showMessage("常量的数值必须大于 0。", 5000)
+            return
+
+        def mutate(_units, variables, _formulas):
+            for item in variables.get("variables", []):
+                if item.get("symbol") == symbol:
+                    item["value"] = format_decimal(value)
+
+        if self._apply_change(mutate):
+            unit = get_library().default_unit(variable.dimension)
+            self.statusBar().showMessage(
+                f"常量已设为 {symbol} = {format_decimal(value)} {unit}。", 6000
+            )
+        else:
+            self._refresh_assignments()
 
     def _remove_assignment(self, letter: str) -> None:
         if self.assigned.pop(letter, None) is not None:
@@ -374,6 +466,7 @@ class MainWindow(QMainWindow):
         save_library(library)
         self.formula_panel.reload()
         self.unit_panel.reload()
+        self._refresh_assignments()
         return True
 
     def add_formula(self) -> None:
@@ -450,34 +543,6 @@ class MainWindow(QMainWindow):
 
         if self._apply_change(mutate):
             self.statusBar().showMessage(f"已删除单位「{symbol}」。", 6000)
-
-    def edit_gravity(self) -> None:
-        """修改重力系数 g（默认 10 N/kg），保存后参与后续计算。"""
-        variable = get_library().variables.get("g")
-        if variable is None:
-            QMessageBox.information(self, "没有重力系数", "当前数据中没有物理量 g。")
-            return
-        current = format_decimal(variable.value) if variable.value is not None else "10"
-        text, ok = QInputDialog.getText(
-            self, "重力系数", "g（N/kg）：", text=current
-        )
-        if not ok:
-            return
-        try:
-            value = parse_number(text.strip() or "10")
-        except ValueError:
-            QMessageBox.warning(self, "数值无法识别", f"「{text.strip()}」不是有效数值。")
-            return
-
-        def mutate(_units, variables, _formulas):
-            for item in variables.get("variables", []):
-                if item.get("symbol") == "g":
-                    item["value"] = format_decimal(value)
-
-        if self._apply_change(mutate):
-            self.statusBar().showMessage(
-                f"重力系数已设为 g = {format_decimal(value)} N/kg。", 6000
-            )
 
     # -- 数据维护 ---------------------------------------------------------
     def open_data_dir(self) -> None:

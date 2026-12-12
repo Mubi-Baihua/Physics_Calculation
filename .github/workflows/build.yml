@@ -32,7 +32,7 @@ on:
       python_version:
         description: 'Windows 打包所用 Python 版本'
         required: false
-        default: '3.11'
+        default: '3.13'
 
 # 同一分支只跑一份，避免两个打包同时抢缓存；不取消进行中的那一份
 concurrency:
@@ -234,8 +234,31 @@ jobs:
             zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 cmake \
             libffi-dev libssl-dev liblzma-dev libbz2-dev libsqlite3-dev \
             ccache
+
+      # pyside6-android-deploy 启动前会核对 PySide6/scripts/requirements-android.txt，
+      # 缺任何一个包都直接退出（jinja2 / pkginfo / tqdm / packaging==24.1）。
+      # 这里单独建虚拟环境：packaging==24.1 是硬性锁定版本，装在全局会和运行器
+      # 上已有的包互相顶掉，隔离之后打包工具也固定用这个解释器。
+      - name: 建立 Android 打包环境
+        run: |
+          set -euo pipefail
+          python -m venv "$GITHUB_WORKSPACE/.venv_android"
+          source "$GITHUB_WORKSPACE/.venv_android/bin/activate"
           python -m pip install --upgrade pip
           python -m pip install "PySide6==${{ inputs.pyside_version }}" cython
+
+          REQ="$(python -c 'import os, PySide6; print(os.path.join(os.path.dirname(PySide6.__file__), "scripts", "requirements-android.txt"))')"
+          if [ -f "$REQ" ]; then
+            echo "依赖清单：$REQ"
+            cat "$REQ"
+            python -m pip install -r "$REQ"
+          else
+            echo "::warning::未找到 requirements-android.txt，按已知清单安装"
+            python -m pip install jinja2 pkginfo tqdm "packaging==24.1"
+          fi
+
+          python -c 'import jinja2, pkginfo, tqdm, packaging; print("jinja2", jinja2.__version__, "| pkginfo", pkginfo.__version__, "| tqdm", tqdm.__version__, "| packaging", packaging.__version__)'
+          echo "$GITHUB_WORKSPACE/.venv_android/bin" >> "$GITHUB_PATH"
 
       # Qt 官方的 Android 轮子不在 PyPI 上：PySide6 在 pyside6/ 目录，
       # shiboken6 在 shiboken6/ 目录，文件名形如
@@ -305,6 +328,9 @@ jobs:
         working-directory: build_android
         run: |
           set -o pipefail
+          # 先用同一解释器确认打包工具的依赖齐全，免得跑到一半才报缺包
+          which pyside6-android-deploy
+          python -c "import PySide6, jinja2, pkginfo, tqdm, packaging; print('deploy 依赖就绪')"
           pyside6-android-deploy \
             --name "Physics Calculator" \
             --wheel-pyside "$PY_WHL" \

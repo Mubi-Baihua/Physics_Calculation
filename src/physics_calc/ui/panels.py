@@ -98,6 +98,7 @@ class InputPanel(QWidget):
         self.preview.setObjectName("Preview")
         self.preview.setWordWrap(True)
         self.preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.preview.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
 
         self.choice_host = QWidget()
         self.choice_layout = QVBoxLayout(self.choice_host)
@@ -125,6 +126,7 @@ class InputPanel(QWidget):
         row.addWidget(self.help_button)
         row.addStretch(1)
         layout.addLayout(row)
+        layout.addStretch(1)
 
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -750,7 +752,6 @@ class UnitPanel(QWidget):
     addRequested = Signal()
     deleteRequested = Signal(str)
     insertRequested = Signal(str)
-    gravityRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -808,10 +809,6 @@ class UnitPanel(QWidget):
         delete_button.setObjectName("Small")
         delete_button.clicked.connect(self._delete_current)
         row.addWidget(delete_button)
-        gravity_button = QPushButton("重力系数")
-        gravity_button.setObjectName("Small")
-        gravity_button.clicked.connect(self.gravityRequested)
-        row.addWidget(gravity_button)
         row.addStretch(1)
         layout.addLayout(row)
 
@@ -933,18 +930,47 @@ class UnitPanel(QWidget):
 
 
 # ---------------------------------------------------------------------------
-# 赋值
+# 常量与变量
 # ---------------------------------------------------------------------------
 class AssignPanel(QWidget):
+    """常量（如重力系数 g）与自定义字母变量（如 x = 1 A）。"""
+
+    constantChanged = Signal(str, str)     # 常量符号, 新的数值文本
+    variableAdded = Signal(str, str, str)  # 字母, 数值, 单位
     removeRequested = Signal(str)
     clearRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._filling = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
+        layout.setSpacing(4)
+
+        header = QLabel("常量")
+        header.setObjectName("Section")
+        layout.addWidget(header)
+
+        self.const_table = QTableWidget(0, 4)
+        self.const_table.setHorizontalHeaderLabels(["常量", "名称", "数值", "单位"])
+        self.const_table.verticalHeader().setVisible(False)
+        self.const_table.setAlternatingRowColors(True)
+        self.const_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.const_table.setEditTriggers(
+            QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+        )
+        const_header = self.const_table.horizontalHeader()
+        for column, width in ((0, 40), (1, 84), (2, 70)):
+            const_header.setSectionResizeMode(column, QHeaderView.Interactive)
+            self.const_table.setColumnWidth(column, width)
+        const_header.setSectionResizeMode(3, QHeaderView.Stretch)
+        self.const_table.itemChanged.connect(self._on_constant_edited)
+        layout.addWidget(self.const_table)
+
+        header = QLabel("变量")
+        header.setObjectName("Section")
+        layout.addWidget(header)
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["字母", "数值", "分数", "单位"])
@@ -952,15 +978,40 @@ class AssignPanel(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        header = self.table.horizontalHeader()
-        for column, width in ((0, 40), (1, 78), (2, 60), (3, 46)):
-            header.setSectionResizeMode(column, QHeaderView.Interactive)
+        header_view = self.table.horizontalHeader()
+        for column, width in ((0, 34), (1, 62), (2, 48)):
+            header_view.setSectionResizeMode(column, QHeaderView.Interactive)
             self.table.setColumnWidth(column, width)
-        header.setStretchLastSection(False)
+        header_view.setSectionResizeMode(3, QHeaderView.Stretch)
         layout.addWidget(self.table, 1)
+
+        entry = QHBoxLayout()
+        entry.setSpacing(4)
+        entry.addWidget(QLabel("字母"))
+        self.letter_edit = QLineEdit()
+        self.letter_edit.setFixedWidth(38)
+        self.letter_edit.setFont(mono_font(11))
+        self.letter_edit.returnPressed.connect(self._add)
+        entry.addWidget(self.letter_edit)
+        entry.addWidget(QLabel("数值"))
+        self.value_edit = QLineEdit()
+        self.value_edit.setMinimumWidth(60)
+        self.value_edit.setFont(mono_font(11))
+        self.value_edit.returnPressed.connect(self._add)
+        entry.addWidget(self.value_edit, 1)
+        entry.addWidget(QLabel("单位"))
+        self.unit_edit = QLineEdit()
+        self.unit_edit.setFixedWidth(52)
+        self.unit_edit.returnPressed.connect(self._add)
+        entry.addWidget(self.unit_edit)
+        layout.addLayout(entry)
 
         row = QHBoxLayout()
         row.setSpacing(6)
+        add_button = QPushButton("添加")
+        add_button.setObjectName("Small")
+        add_button.clicked.connect(self._add)
+        row.addWidget(add_button)
         remove_button = QPushButton("删除")
         remove_button.setObjectName("Small")
         remove_button.clicked.connect(self._remove_current)
@@ -972,20 +1023,63 @@ class AssignPanel(QWidget):
         row.addStretch(1)
         layout.addLayout(row)
 
+    # -- 显示 -------------------------------------------------------------
+    def set_constants(self, items: list[tuple[str, str, Fraction, str]]) -> None:
+        self._filling = True
+        self.const_table.setRowCount(len(items))
+        for row, (symbol, name, value, unit) in enumerate(items):
+            letter = QTableWidgetItem(symbol)
+            letter.setFont(mono_font(11, bold=True))
+            letter.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.const_table.setItem(row, 0, letter)
+            name_item = QTableWidgetItem(name)
+            name_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.const_table.setItem(row, 1, name_item)
+            value_item = _right(format_decimal(value))
+            value_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
+            self.const_table.setItem(row, 2, value_item)
+            unit_item = QTableWidgetItem(unit)
+            unit_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.const_table.setItem(row, 3, unit_item)
+        row_height = self.const_table.verticalHeader().defaultSectionSize()
+        header_height = max(24, self.const_table.horizontalHeader().sizeHint().height())
+        self.const_table.setFixedHeight(
+            header_height + row_height * max(1, len(items)) + 4
+        )
+        self._filling = False
+
     def set_assignments(self, items: list[Assignment]) -> None:
-        library = get_library()
         self.table.setRowCount(len(items))
         for row, assignment in enumerate(items):
-            dimension = assignment.dimension
-            unit = library.default_unit(dimension) if dimension else ""
-            value = from_si(assignment.value_si, unit) if unit else assignment.value_si
+            unit = assignment.unit
+            value = assignment.display_value()
             letter = QTableWidgetItem(assignment.letter)
             letter.setFont(mono_font(11, bold=True))
             self.table.setItem(row, 0, letter)
             self.table.setItem(row, 1, _right(format_decimal(value)))
-            fraction_item = _right(fraction_text(value) or "—")
-            self.table.setItem(row, 2, fraction_item)
+            self.table.setItem(row, 2, _right(fraction_text(value) or "—"))
             self.table.setItem(row, 3, QTableWidgetItem(unit))
+
+    # -- 交互 -------------------------------------------------------------
+    def _on_constant_edited(self, item: QTableWidgetItem) -> None:
+        if self._filling or item.column() != 2:
+            return
+        symbol_item = self.const_table.item(item.row(), 0)
+        if symbol_item is not None:
+            self.constantChanged.emit(symbol_item.text(), item.text())
+
+    def _add(self) -> None:
+        letter = self.letter_edit.text().strip()
+        value = self.value_edit.text().strip()
+        unit = self.unit_edit.text().strip()
+        if not letter or not value:
+            return
+        self.variableAdded.emit(letter, value, unit)
+
+    def clear_editors(self) -> None:
+        self.letter_edit.clear()
+        self.value_edit.clear()
+        self.unit_edit.clear()
 
     def _remove_current(self) -> None:
         row = self.table.currentRow()

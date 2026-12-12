@@ -321,6 +321,10 @@ class Library:
         """带有内置默认值的物理量，例如重力系数 g = 10 N/kg。"""
         return {v.symbol: v.value for v in self.variables.values() if v.value is not None}
 
+    def constant_items(self) -> list[Variable]:
+        """同 constants()，但保留名称与量纲，供界面显示。"""
+        return [v for v in self.variables.values() if v.value is not None]
+
     def formulas_by_category(self) -> list[tuple[str, list[Formula]]]:
         result: list[tuple[str, list[Formula]]] = []
         for category in self.categories:

@@ -116,16 +116,20 @@ class ResultRow:
 
 @dataclass
 class Assignment:
-    """Ctrl+Alt+字母 赋下来的值，随每次计算一起生效。"""
+    """给一个字母定的值：值为国际单位下的数值，单位只用于显示与求和。"""
 
     letter: str
     value_si: Fraction
+    unit: str = ""
     dimension: str = ""
+
+    def display_value(self) -> Fraction:
+        return from_si(self.value_si, self.unit) if self.unit else self.value_si
 
 
 @dataclass
 class Ambiguity:
-    """只写了数值和单位，但对应的物理量不唯一。"""
+    """只写了数值和单位（或字母），但对应的物理量不唯一。"""
 
     index: int
     token: str
@@ -140,6 +144,18 @@ class Ambiguity:
 
 
 @dataclass
+class Pending:
+    """等待上下文确定归属的「数值 + 单位」，等整行解析完再决定。"""
+
+    index: int
+    token: str
+    value: Fraction
+    unit: str
+    dimension: str
+    candidates: list[str]
+
+
+@dataclass
 class Command:
     raw: str
     known: dict[str, Fraction] = field(default_factory=dict)
@@ -151,6 +167,10 @@ class Command:
     expressions: list[str] = field(default_factory=list)
     sums: list[tuple[str, Fraction, str]] = field(default_factory=list)
     ambiguities: list[Ambiguity] = field(default_factory=list)
+    #: 整行里自己定义的字母变量，例如 x=1A
+    variables: dict[str, Assignment] = field(default_factory=dict)
+    #: 等待上下文确定的「数值 + 单位」
+    pending: list[Pending] = field(default_factory=list)
     system: bool = False
     conversion: tuple[Fraction, str, list[str]] | None = None
     error: str | None = None
@@ -169,6 +189,8 @@ class Command:
             and not self.expressions
             and not self.sums
             and not self.ambiguities
+            and not self.variables
+            and not self.pending
             and self.conversion is None
             and not self.error
         )
@@ -282,8 +304,25 @@ def _split_terms(text: str) -> list[tuple[int, str]]:
     return [(s, term) for s, term in terms if term.strip()]
 
 
-def _sum_with_units(text: str, env):
-    """同量纲的加减：123a+2a -> 125 A。返回 (值, 单位) 或错误说明。"""
+def _term_with_unit(token: str, env, units) -> tuple[Fraction, str, str] | None:
+    """把一项解析成 ``(国际单位值, 单位, 量纲)``：``2m``、已赋值的 ``x`` 都认。"""
+    library = get_library()
+    token = token.strip()
+    if not token:
+        return None
+    if units and token in units and env and token in env:
+        unit = units[token]
+        if unit in library.units:
+            return _as_fraction(env[token]), unit, library.units[unit].dimension
+    parsed = split_value_unit(token, env)
+    if parsed is None or not parsed[1]:
+        return None
+    value, unit = parsed
+    return to_si(value, unit), unit, library.units[unit].dimension
+
+
+def _sum_with_units(text: str, env, units=None):
+    """同量纲的加减：``123a+2a`` -> 125 A，``x+b`` 也按各自单位相加。"""
     terms = _split_terms(text)
     if len(terms) < 2:
         return None
@@ -292,11 +331,10 @@ def _sum_with_units(text: str, env):
     dimension: str | None = None
     display_unit = ""
     for sign, term in terms:
-        parsed = split_value_unit(term.strip(), env)
-        if parsed is None or not parsed[1]:
+        item = _term_with_unit(term, env, units)
+        if item is None:
             return None
-        value, unit = parsed
-        found = library.units[unit].dimension
+        value_si, unit, found = item
         if dimension is None:
             dimension, display_unit = found, unit
         elif found != dimension:
@@ -304,8 +342,26 @@ def _sum_with_units(text: str, env):
                 f"不同物理量不能相加减："
                 f"{library.units[display_unit].symbol} 与 {library.units[unit].symbol}。"
             )
-        total += sign * to_si(value, unit)
+        total += sign * value_si
     return total, display_unit
+
+
+def _expression_unit(clause: str, env, units) -> str:
+    """算式中只引用了一个带单位的字母时，结果沿用它单位，例如 x*2。"""
+    if not units or not env:
+        return ""
+    try:
+        node = parse_expression(clause)
+    except SolveError:
+        return ""
+    used = [symbol for symbol in variables(node) if symbol in units]
+    if len(used) != 1:
+        return ""
+    letter = used[0]
+    # 只对线性用法成立：同一个字母只出现一次，且没有乘方
+    if "^" in clause or clause.count(letter) != 1:
+        return ""
+    return units[letter]
 
 
 def split_value_unit(text: str, env: dict[str, Fraction] | None = None):
@@ -333,6 +389,7 @@ def parse_command(
     text: str,
     env: dict[str, Fraction] | None = None,
     choices: dict[int, str] | None = None,
+    units: dict[str, str] | None = None,
 ) -> Command:
     raw = normalize_input(text).strip()
     command = Command(raw=raw)
@@ -352,6 +409,9 @@ def parse_command(
     if not compact:
         return command
 
+    # 本行里定义的字母变量对后面的分句立刻生效，例如 x=1A,b=2A,x+b
+    scope: dict[str, Fraction] = dict(env or {})
+    scope_units: dict[str, str] = dict(units or {})
     groups = [group for group in compact.split(";") if group]
     command.system = len(groups) > 1
     index = 0
@@ -359,13 +419,65 @@ def parse_command(
         for clause in group.split(","):
             if not clause:
                 continue
-            if not _parse_clause(command, clause, env, index, choices):
+            if not _parse_clause(command, clause, scope, index, choices, scope_units):
                 return command
+            for letter, item in command.variables.items():
+                scope[letter] = item.value_si
+                if item.unit:
+                    scope_units[letter] = item.unit
             index += 1
+    _resolve_pending(command, choices)
     return command
 
 
-def _parse_clause(command: Command, clause: str, env, index: int = 0, choices=None) -> bool:
+def _related_candidates(candidates: list[str], known: dict[str, Fraction]) -> list[str]:
+    """只留下与本行已知量出现在同一条公式里的候选。
+
+    例如已知 ``n`` 时，``2m`` 只可能是绳端距离或物体上升高度，
+    不会再把路程、力臂这些不相干的量列出来。
+    """
+    if not known:
+        return list(candidates)
+    library = get_library()
+    related: list[str] = []
+    for symbol in candidates:
+        for formula in library.formulas:
+            if symbol not in formula.symbols:
+                continue
+            if any(item in known for item in formula.symbols if item != symbol):
+                related.append(symbol)
+                break
+    return related or list(candidates)
+
+
+def _resolve_pending(command: Command, choices: dict[int, str] | None) -> None:
+    """整行解析完后，再决定每个「数值 + 单位」属于哪个物理量。"""
+    for item in command.pending:
+        candidates = _related_candidates(item.candidates, command.known)
+        chosen = (choices or {}).get(item.index)
+        if chosen not in candidates:
+            chosen = candidates[0]
+        if len(candidates) > 1:
+            command.ambiguities.append(
+                Ambiguity(
+                    index=item.index,
+                    token=item.token,
+                    value=item.value,
+                    unit=item.unit,
+                    dimension=item.dimension,
+                    candidates=candidates,
+                    chosen=chosen,
+                )
+            )
+        _assign(command, chosen, item.value, item.unit)
+        if item.token != chosen:
+            command.known_source[chosen] = f"输入（{item.token}）"
+    command.pending.clear()
+
+
+def _parse_clause(
+    command: Command, clause: str, env, index: int = 0, choices=None, units=None
+) -> bool:
     library = get_library()
 
     if any(operator in clause for operator in ("<=", ">=", "<", ">")):
@@ -400,9 +512,20 @@ def _parse_clause(command: Command, clause: str, env, index: int = 0, choices=No
 
     # 只写一个符号：有赋值就代入，没有就报未知语法
     if clause in (env or {}):
-        command.known[clause] = env[clause]
-        command.known_source[clause] = "赋值"
-        command.labels.append(f"{clause} = {format_decimal(env[clause])}（赋值）")
+        if clause in command.variables:
+            return True  # 本行刚定义过，面板与结果里都有了
+        if clause in get_library().variables:
+            command.known[clause] = env[clause]
+            command.known_source[clause] = "赋值"
+            command.labels.append(f"{clause} = {format_decimal(env[clause])}（赋值）")
+        else:
+            unit = (units or {}).get(clause, "")
+            item = _term_with_unit(clause, env, units)
+            if item is not None:
+                value_si, unit, _dim = item
+                command.sums.append((clause, value_si, unit))
+            else:
+                command.expressions.append(clause)
         return True
 
     # 逗号之后仍留空的写法：`U6V`（空格被吃掉）也尽量认
@@ -414,7 +537,7 @@ def _parse_clause(command: Command, clause: str, env, index: int = 0, choices=No
 
     parsed = split_value_unit(clause, env)
     if parsed is None or not parsed[1]:
-        summed = _sum_with_units(clause, env)
+        summed = _sum_with_units(clause, env, units)
         if isinstance(summed, tuple):
             total, unit = summed
             command.sums.append((clause, total, unit))
@@ -425,40 +548,34 @@ def _parse_clause(command: Command, clause: str, env, index: int = 0, choices=No
         # 没有单位：当作普通算式直接算，例如 1+1、2^10、3/4
         literal = _literal(clause, env)
         if literal is not None:
-            command.expressions.append(clause)
+            unit = _expression_unit(clause, env, units)
+            if unit:
+                command.sums.append((clause, literal, unit))
+            else:
+                command.expressions.append(clause)
             return True
         command.error = f"未知的语法：「{clause}」。"
         return False
     value, unit = parsed
+    dimension = library.units[unit].dimension
     candidates = [
-        symbol
-        for symbol, variable in library.variables.items()
-        if variable.dimension == library.units[unit].dimension
+        symbol for symbol, variable in library.variables.items() if variable.dimension == dimension
     ]
     if not candidates:
         command.error = f"没有物理量采用单位「{unit}」。"
         return False
-    if len(candidates) > 1:
-        chosen = (choices or {}).get(index)
-        if chosen not in candidates:
-            chosen = candidates[0]
-        command.ambiguities.append(
-            Ambiguity(
-                index=index,
-                token=clause,
-                value=value,
-                unit=unit,
-                dimension=library.units[unit].dimension,
-                candidates=candidates,
-                chosen=chosen,
-            )
+    # 归属要等整行都解析完再定：同行的其它已知量才是判断依据
+    command.pending.append(
+        Pending(
+            index=index,
+            token=clause,
+            value=value,
+            unit=unit,
+            dimension=dimension,
+            candidates=candidates,
         )
-        _assign(command, chosen, value, unit)
-        if choice := (choices or {}).get(index):
-            command.known_source[chosen] = f"输入（{clause}）"
-        return command.error is None
-    _assign(command, candidates[0], value, unit)
-    return command.error is None
+    )
+    return True
 
 
 def _split_symbol_value(clause: str, env):
@@ -481,9 +598,16 @@ def _assign(command: Command, symbol: str, value: Fraction, unit: str) -> None:
     library = get_library()
     variable = library.variables.get(symbol)
     if variable is None:
-        command.known[symbol] = value
-        command.known_source[symbol] = "输入"
-        command.labels.append(f"{symbol} = {format_decimal(value)}")
+        # 不是物理量符号：当作自定义字母变量，值按国际单位存
+        dimension = library.units[unit].dimension if unit else ""
+        command.variables[symbol] = Assignment(
+            symbol,
+            to_si(value, unit) if unit else value,
+            unit,
+            dimension,
+        )
+        suffix = f" {unit}" if unit else ""
+        command.labels.append(f"{symbol} = {format_decimal(value)}{suffix}")
         return
     if unit and library.units[unit].dimension != variable.dimension:
         command.error = (
@@ -574,14 +698,16 @@ def run_command(
         return Outcome(kind="error", command=command, error=command.error)
     if command.empty:
         return Outcome(kind="empty", command=command)
-    assigned = assigned or {}
+    # 本行里定义的字母变量（x=1A）与已赋值的字母一起，作为后续计算的代入值
+    scope: dict[str, Fraction] = dict(assigned or {})
+    scope.update({letter: item.value_si for letter, item in command.variables.items()})
     if command.conversion is not None:
         return _run_conversion(command)
     if command.inequalities:
-        return _run_inequality(command, assigned)
+        return _run_inequality(command, scope)
     if command.equations:
-        return _run_equations(command, assigned)
-    return _run_calc(command, assigned, preferred)
+        return _run_equations(command, scope)
+    return _run_calc(command, scope, preferred)
 
 
 def _run_conversion(command: Command) -> Outcome:
@@ -980,7 +1106,7 @@ def _run_calc(
                 continue
             rows.append(ResultRow(symbol="", name="结果", value=value, source=text))
 
-    # 同量纲加减：123a+2a -> 125 A
+    # 同量纲加减：123a+2a -> 125 A；x+b 按各自单位相加
     for text, total_si, unit in command.sums:
         library = get_library()
         rows.append(
@@ -992,6 +1118,21 @@ def _run_calc(
                 dimension=library.units[unit].dimension,
                 source=text,
                 value_si=total_si,
+            )
+        )
+
+    # 本行定义的字母变量
+    for letter, item in command.variables.items():
+        rows.append(
+            ResultRow(
+                symbol=letter,
+                name=letter,
+                value=item.display_value(),
+                unit=item.unit,
+                dimension=item.dimension,
+                source="赋值",
+                is_known=True,
+                value_si=item.value_si,
             )
         )
 
