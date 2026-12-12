@@ -1,4 +1,4 @@
-"""APK 收尾：用固定 key 无条件重签（签名归一化）+ 尽量 strip 调试符号缩体积。
+"""APK 收尾：正确压缩并对齐资源后，用固定 key 重签和尽量 strip 调试符号。
 
 签名是**硬性要求**：无论上游 p4a/AGP 用哪把 key 产出这个包，这里都用仓库里
 那把固定 debug keystore 重新签一遍，保证打出来的每个包签名完全一致、可覆盖
@@ -6,9 +6,9 @@
 结果上游随机签名时反而把随机签名包原样留下，导致每次打包签名都变、覆盖安装
 失败。现在改成无条件重签，校验目标也变成「产出确实是固定 key 签的」。
 
-strip 调试符号只是顺带的体积优化，属于 best-effort：有 llvm-strip/zipalign
-就做，没有也照样重签。只有 apksigner 或 keystore 不可用才会失败返回非零，
-调用方（CI）应据此让构建失败——绝不能产出签名不定的包。
+``resources.arsc`` 必须保持未压缩，并用 ``zipalign`` 对齐，否则 Android 11+
+会拒绝安装。strip 调试符号是 best-effort 体积优化；固定签名和 zipalign
+是硬性要求，缺少工具或操作失败时返回非零。
 
 用法：:
 
@@ -137,7 +137,13 @@ def _materialize_apk(apk: str, work: str) -> str:
         for root, _dirs, files in os.walk(unpacked):
             for name in files:
                 full = os.path.join(root, name)
-                archive.write(full, os.path.relpath(full, unpacked))
+                relative = os.path.relpath(full, unpacked)
+                compression = (
+                    zipfile.ZIP_STORED
+                    if relative.replace("\\", "/") == "resources.arsc"
+                    else zipfile.ZIP_DEFLATED
+                )
+                archive.write(full, relative, compress_type=compression)
     return rebuilt
 
 
@@ -159,13 +165,16 @@ def shrink(apk: str, b64_file: str) -> int:
             print(f"[shrink_apk] 固定 keystore 不可用（签名无法保证）：{error}", file=sys.stderr)
             return 1
 
-        # 2. apksigner 必须可用；zipalign / llvm-strip 属于可选优化
+        # 2. 签名和对齐工具是必需的；strip 工具只是可选优化
         sdk = _sdk_root()
         apksigner = _newest_build_tool(sdk, "apksigner")
         if not apksigner:
             print("[shrink_apk] 找不到 apksigner，无法重签，构建应失败", file=sys.stderr)
             return 1
         zipalign = _newest_build_tool(sdk, "zipalign")
+        if not zipalign:
+            print("[shrink_apk] 找不到 zipalign，无法保证 resources.arsc 对齐", file=sys.stderr)
+            return 1
         stripper = _llvm_strip(sdk)
 
         before = os.path.getsize(apk)
@@ -187,11 +196,15 @@ def shrink(apk: str, b64_file: str) -> int:
                     if _run([stripper, "--strip-debug", so]).returncode == 0:
                         stripped += 1
 
-        to_sign = unsigned
-        if zipalign:
-            aligned = os.path.join(work, "aligned.apk")
-            if _run([zipalign, "-p", "-f", "4", unsigned, aligned]).returncode == 0:
-                to_sign = aligned
+        aligned = os.path.join(work, "aligned.apk")
+        result = _run([zipalign, "-p", "-f", "4", unsigned, aligned])
+        if result.returncode != 0:
+            print(f"[shrink_apk] APK 对齐失败：{result.stderr.strip()}", file=sys.stderr)
+            return 1
+        checked = _run([zipalign, "-c", "-p", "4", aligned])
+        if checked.returncode != 0:
+            print(f"[shrink_apk] APK 对齐校验失败：{checked.stderr.strip()}", file=sys.stderr)
+            return 1
 
         # 4. 无条件用固定 key 重签（v1 + v2）
         signed = os.path.join(work, "signed.apk")
@@ -203,7 +216,7 @@ def shrink(apk: str, b64_file: str) -> int:
             "--key-pass", "pass:android",
             "--v1-signing-enabled", "true",
             "--v2-signing-enabled", "true",
-            "--out", signed, to_sign,
+            "--out", signed, aligned,
         ])
         if result.returncode != 0:
             print(f"[shrink_apk] 用固定 key 重签失败：{result.stderr.strip()}", file=sys.stderr)
