@@ -491,7 +491,7 @@ jobs:
           for bin in "$SDK/tools/bin/sdkmanager" "$SDK/cmdline-tools/latest/bin/sdkmanager"; do
             if [ -x "$bin" ]; then
               echo "  使用 $bin"
-              "$bin" --version 2>&1 | head -3 || true
+              "$bin" --sdk_root="$SDK" --version 2>&1 | head -3 || true
             else
               echo "  找不到 $bin"
             fi
@@ -528,8 +528,11 @@ jobs:
         run: |
           set +e
           # -v 打开 buildozer 的详细日志（同时给 p4a 加上 --debug），
-          # 失败时才能看出卡在哪一步
-          python -m buildozer -v android debug 2>&1 | tee build.log
+          # 失败时才能看出卡在哪一步。
+          # 走 packaging/android_build.py 而不是 python -m buildozer：
+          # 那个启动器会把 buildozer 里的 `sdkmanager --list`（拉 Google 远端
+          # 包索引，CI 里既慢又容易断）换成读本地 build-tools，其余不变。
+          python "$GITHUB_WORKSPACE/packaging/android_build.py" -v android debug 2>&1 | tee build.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             echo
@@ -546,12 +549,20 @@ jobs:
           set -euo pipefail
           mkdir -p release_android
           cp build_android/init.log build_android/build.log release_android/ 2>/dev/null || true
-          mapfile -t APKS < <(find build_android -maxdepth 1 -name '*.apk' -print 2>/dev/null)
-          if [ "${#APKS[@]}" -eq 0 ]; then
+          # buildozer 默认把产物放在 spec 同级的 bin/ 下（p4a 的 dist 目录不算数），
+          # 所以先看 bin/，没有再到浅层目录兜底
+          CANDIDATES=()
+          if compgen -G "build_android/bin/*.apk" >/dev/null; then
+            CANDIDATES=(build_android/bin/*.apk)
+          else
+            mapfile -t CANDIDATES < <(find build_android -maxdepth 4 -name '*.apk' \
+              -not -path 'build_android/.buildozer/*' -print 2>/dev/null)
+          fi
+          if [ "${#CANDIDATES[@]}" -eq 0 ]; then
             echo "::error::没有生成 APK，下面是编译日志末尾"
             tail -n 100 build_android/build.log 2>/dev/null || true
           else
-            for apk in "${APKS[@]}"; do
+            for apk in "${CANDIDATES[@]}"; do
               base="$(basename "$apk")"
               arch="$(printf '%s' "$base" | grep -oE 'arm64-v8a|x86_64' | head -n 1 || true)"
               [ -n "$arch" ] || arch=android
