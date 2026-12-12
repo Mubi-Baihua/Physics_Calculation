@@ -12,8 +12,9 @@ from . import __version__
 from .core import storage
 from .core.library import Library, LibraryError, load_library, set_library
 from .core.storage import read_bundled
+from .ui.contextmenu import is_mobile_platform
 from .ui.main_window import MainWindow
-from .ui.theme import QSS, palette
+from .ui.theme import apply_theme, dark_from_scheme, system_dark
 
 
 def _load_data() -> tuple[Library | None, str | None]:
@@ -45,13 +46,22 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationVersion(__version__)
     app.setOrganizationName("Physics Calculator")
     app.setStyle("Fusion")
-    app.setPalette(palette())
+
+    # 手机端（含 --mobile 预览）跟着系统深浅色走；桌面默认仍是浅色。
+    # 设置 PHYSICS_CALC_THEME 可在任意平台强制指定，方便调试。
+    auto_theme = mobile or is_mobile_platform() or bool(os.environ.get("PHYSICS_CALC_THEME"))
+    dark = system_dark() if auto_theme else False
+    apply_theme(app, dark)
+    if auto_theme:
+        hints = app.styleHints()
+        changed = getattr(hints, "colorSchemeChanged", None)
+        if changed is not None:
+            changed.connect(lambda scheme: apply_theme(app, dark_from_scheme(scheme)))
 
     font = QFont()
     font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", "Arial"])
     font.setPointSize(10)
     app.setFont(font)
-    app.setStyleSheet(QSS)
 
     # 标题栏、任务栏、任务切换器都用同一套图标：优先 ico（含 16–256 各档，
     # 小尺寸不会糊），没有就退回 png。两张图都跟着 data 目录一起打包。

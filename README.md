@@ -91,7 +91,7 @@ python -m physics_calc
 python run_mobile.py          # 等价于 python run.py --mobile
 ```
 
-Windows 上也可以直接双击 `run_mobile.bat`。真机（Android/iOS）启动时自动使用同一套手机布局，无需传参。
+Windows 上也可以直接双击 `run_mobile.bat`。真机（Android/iOS）启动时自动使用同一套手机布局，无需传参。手机端（含 `--mobile` 预览）会自动跟随系统深浅色：系统切换时界面、状态栏一起换色；桌面端默认保持浅色。调试时可用 `PHYSICS_CALC_THEME=dark` 或 `PHYSICS_CALC_THEME=light` 强制指定。
 
 ## 图标
 

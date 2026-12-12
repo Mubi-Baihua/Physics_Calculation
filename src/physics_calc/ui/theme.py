@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+import os
+
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication
 
 # -- 颜色令牌 ---------------------------------------------------------------
 BG = "#F3F3F3"            # 画布底色
@@ -32,25 +36,51 @@ OK = "#0F7B0F"
 RADIUS_CARD = 4
 RADIUS = 3
 
+#: QPalette 用的同一套颜色令牌：浅色 / 深色各一份。
+LIGHT_TOKENS = {
+    "BG": BG,
+    "SURFACE": SURFACE,
+    "ALT": ALT,
+    "TEXT": TEXT,
+    "MUTED": MUTED,
+    "ACCENT": ACCENT,
+    "DISABLED": "#9A9A9A",
+    "TOOLTIP_BG": "#2B2B2B",
+    "TOOLTIP_TEXT": "#FFFFFF",
+}
 
-def palette() -> QPalette:
+DARK_TOKENS = {
+    "BG": "#1B1B1B",
+    "SURFACE": "#242424",
+    "ALT": "#202020",
+    "TEXT": "#F3F3F3",
+    "MUTED": "#A8A8A8",
+    "ACCENT": "#4DA3FF",
+    "DISABLED": "#7A7A7A",
+    "TOOLTIP_BG": "#2B2B2B",
+    "TOOLTIP_TEXT": "#FFFFFF",
+}
+
+
+def palette(dark: bool = False) -> QPalette:
     """调色板与 QSS 对齐，让原生控件、对话框也用同一套颜色。"""
+    c = DARK_TOKENS if dark else LIGHT_TOKENS
     result = QPalette()
-    result.setColor(QPalette.Window, QColor(BG))
-    result.setColor(QPalette.WindowText, QColor(TEXT))
-    result.setColor(QPalette.Base, QColor(SURFACE))
-    result.setColor(QPalette.AlternateBase, QColor(ALT))
-    result.setColor(QPalette.Text, QColor(TEXT))
-    result.setColor(QPalette.Button, QColor(SURFACE))
-    result.setColor(QPalette.ButtonText, QColor(TEXT))
-    result.setColor(QPalette.ToolTipBase, QColor("#2B2B2B"))
-    result.setColor(QPalette.ToolTipText, QColor("#FFFFFF"))
-    result.setColor(QPalette.PlaceholderText, QColor(MUTED))
-    result.setColor(QPalette.Highlight, QColor(ACCENT))
-    result.setColor(QPalette.HighlightedText, QColor("#FFFFFF"))
-    result.setColor(QPalette.Link, QColor(ACCENT))
+    result.setColor(QPalette.Window, QColor(c["BG"]))
+    result.setColor(QPalette.WindowText, QColor(c["TEXT"]))
+    result.setColor(QPalette.Base, QColor(c["SURFACE"]))
+    result.setColor(QPalette.AlternateBase, QColor(c["ALT"]))
+    result.setColor(QPalette.Text, QColor(c["TEXT"]))
+    result.setColor(QPalette.Button, QColor(c["SURFACE"]))
+    result.setColor(QPalette.ButtonText, QColor(c["TEXT"]))
+    result.setColor(QPalette.ToolTipBase, QColor(c["TOOLTIP_BG"]))
+    result.setColor(QPalette.ToolTipText, QColor(c["TOOLTIP_TEXT"]))
+    result.setColor(QPalette.PlaceholderText, QColor(c["MUTED"]))
+    result.setColor(QPalette.Highlight, QColor(c["ACCENT"]))
+    result.setColor(QPalette.HighlightedText, QColor(c["TOOLTIP_TEXT"]))
+    result.setColor(QPalette.Link, QColor(c["ACCENT"]))
     for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
-        result.setColor(QPalette.Disabled, role, QColor("#9A9A9A"))
+        result.setColor(QPalette.Disabled, role, QColor(c["DISABLED"]))
     return result
 
 
@@ -524,3 +554,78 @@ QAbstractScrollArea::corner {{
     height: 0;
 }}
 """
+
+# -- 深色主题 ---------------------------------------------------------------
+# 直接从浅色 QSS 做语义替换，保证两套样式的控件尺寸、边距、交互状态完全一致，
+# 只有颜色不同。#FFFFFF 单独处理：它既用作白底，也用作主按钮上的白字，
+# 后者在深色主题下仍要保持白色。
+_DARK_QSS_REPLACEMENTS = {
+    "#F3F3F3": "#1B1B1B", "#FAFAFA": "#202020",
+    "#F7F7F7": "#2A2A2A", "#EFEFEF": "#333333",
+    "#C6C6C6": "#3C3C3C", "#DCDCDC": "#333333", "#A9A9A9": "#5A5A5A",
+    "#1A1A1A": "#F3F3F3", "#6A6A6A": "#A8A8A8", "#9A9A9A": "#7A7A7A",
+    "#8A8A8A": "#9A9A9A",
+    "#0067C0": "#4DA3FF", "#0078D4": "#6CB6FF", "#005A9E": "#3D8CE0",
+    "#E5F0FA": "#1E3A52", "#CCE4F7": "#264D73",
+    "#C42B1C": "#FF6B5B", "#FDE7E9": "#4A1F1F", "#0F7B0F": "#5FD35F",
+    "#E5E5E5": "#2E2E2E", "#DBDBDB": "#3A3A3A", "#DADADA": "#333333",
+    "#F2F2F2": "#2A2A2A", "#E9E9E9": "#2E2E2E",
+    "#C9C9C9": "#4A4A4A", "#B0B0B0": "#5F5F5F",
+}
+
+
+def _build_dark_qss() -> str:
+    qss = QSS
+    for old, new in _DARK_QSS_REPLACEMENTS.items():
+        qss = qss.replace(old, new)
+    return qss.replace("background: #FFFFFF;", "background: #242424;")
+
+
+DARK_QSS = _build_dark_qss()
+
+
+def stylesheet(dark: bool = False) -> str:
+    """按深浅色返回整套样式表。"""
+    return DARK_QSS if dark else QSS
+
+
+def system_dark(app: QApplication | None = None) -> bool:
+    """系统当前是否偏好深色。
+
+    Qt 6.12 的 ``QStyleHints.colorScheme`` 在 Android 上直接读系统 UiMode，
+    并会在系统切换时发信号；个别平台报 Unknown 时退回看调色板亮度。
+    调试时可用 ``PHYSICS_CALC_THEME=dark/light`` 强制指定。
+    """
+    override = os.environ.get("PHYSICS_CALC_THEME", "").strip().lower()
+    if override in ("dark", "1", "true", "yes"):
+        return True
+    if override in ("light", "0", "false", "no"):
+        return False
+    app = app or QApplication.instance()
+    if app is None:
+        return False
+    hints = app.styleHints()
+    scheme = hints.colorScheme() if hasattr(hints, "colorScheme") else Qt.ColorScheme.Unknown
+    if scheme == Qt.ColorScheme.Dark:
+        return True
+    if scheme == Qt.ColorScheme.Light:
+        return False
+    return app.palette().color(QPalette.Window).lightness() < 128
+
+
+def dark_from_scheme(scheme) -> bool:
+    """把 ``colorSchemeChanged`` 的信号值换成是否该用深色样式。"""
+    if os.environ.get("PHYSICS_CALC_THEME", "").strip().lower():
+        return system_dark()  # 调试用的强制指定优先级高于系统信号
+    if scheme == Qt.ColorScheme.Dark:
+        return True
+    if scheme == Qt.ColorScheme.Light:
+        return False
+    return system_dark()
+
+
+def apply_theme(app: QApplication, dark: bool) -> bool:
+    """一次换掉调色板和样式表；尺寸规则不变，只换颜色。"""
+    app.setPalette(palette(dark))
+    app.setStyleSheet(stylesheet(dark))
+    return dark

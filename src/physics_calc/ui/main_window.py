@@ -57,7 +57,7 @@ from .panels import (
     UnitPanel,
 )
 
-LAYOUT_VERSION = 4
+LAYOUT_VERSION = 5
 
 #: 桌面上预览手机界面时的窗口尺寸，接近主流手机的逻辑分辨率
 MOBILE_PREVIEW = (411, 914)
@@ -164,9 +164,9 @@ class MainWindow(QMainWindow):
         else:
             # 电脑端把快捷符号（+ − × ÷ = ( ) √）排在「语法」右边，紧凑小方块
             self.input_panel.set_desktop_mode()
-            # 符号排并入按钮行后，输入条只要一条的高度，不往下拉伸占满底部
-            self.input_panel.setMinimumSize(320, 0)
-            self.input_panel.setMaximumHeight(self.input_panel.sizeHint().height())
+            # 符号排并入按钮行后，输入条仍只占底部一条；但不能把高度锁死，
+            # 因为出现「W 功 / Q 热量」选择条时面板会长高，锁死就会互相遮挡。
+            self.input_panel.setMinimumSize(320, 110)
             self.results_panel.setMinimumSize(340, 160)
             self.history_panel.setMinimumSize(200, 110)
             self.formula_panel.setMinimumSize(250, 160)
@@ -474,8 +474,11 @@ class MainWindow(QMainWindow):
             [250, 470, 265, 265],
             Qt.Horizontal,
         )
-        # 符号排已并入按钮行，输入条保持一条的紧凑高度，不占满底部
-        self.resizeDocks([self.history_dock, self.input_dock], [640, 132], Qt.Vertical)
+        # 符号排已并入按钮行，输入条只是一行；168 里含标题栏 27px，
+        # 净高约 141px，足够容纳输入框、预览、选项条和按钮而不互相压住。
+        # resizeDocks 在「记住布局」的窗口上有时不会把底部收回来，所以这里
+        # 直接固定高度，保证默认布局不会变成一大条。
+        self.input_dock.setFixedHeight(168)
 
     def _create_menus(self) -> None:
         bar = self.menuBar()

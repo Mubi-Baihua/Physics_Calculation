@@ -33,12 +33,13 @@
    更新的 NDK（r30+）里的那份覆盖掉，libc++ 向下兼容，r28 编出来的
    Qt / shiboken 照样能用。
 
-4. **状态栏配色与键盘适配**
+4. **状态栏配色、深浅色与键盘适配**
 
    Android 默认状态栏是纯黑，浅色界面上方会出现一条黑带；同时窗口若用
-   `adjustPan`，软键盘会直接盖住底部输入区。补丁把状态栏染成应用底色
-   （并让图标变深色），同时设 `SOFT_INPUT_ADJUST_RESIZE`，键盘弹出时窗口
-   会真正变矮，Qt 侧的「紧凑布局」才有机会把标签区收起来、保住快捷键。
+   `adjustPan`，软键盘会直接盖住底部输入区。补丁按系统 UiMode 把状态栏设成
+   与界面同色的浅色或深色（图标反色），同时设 `SOFT_INPUT_ADJUST_RESIZE`，
+   键盘弹出时窗口会真正变矮，Qt 侧的「紧凑布局」才有机会把标签区收起来、
+   保住快捷键。
 
 用法与 `python -m buildozer` 完全一致：
     python packaging/android_build.py -v android debug
@@ -154,20 +155,25 @@ def _patch_back_key_toast() -> bool:
     return True
 
 
-#: 状态栏配色与键盘适配；全限定名，避免依赖启动类里已有的 import
-STATUS_BAR_CODE = """        // 状态栏与内容同色，避免上方出现一条黑色空带；键盘弹出时压缩窗口而不是盖住内容
+#: 状态栏配色、深浅色与键盘适配；全限定名，避免依赖启动类里已有的 import
+STATUS_BAR_CODE = """        // 状态栏跟随系统深浅色：与内容同色，不出现黑带；键盘弹出时压缩窗口而不是盖住内容
         if (android.os.Build.VERSION.SDK_INT >= 21) {
-            getWindow().setStatusBarColor(0xFFF3F3F3);
+            boolean darkStatusBar = (getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                    == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+            getWindow().setStatusBarColor(darkStatusBar ? 0xFF1B1B1B : 0xFFF3F3F3);
             if (android.os.Build.VERSION.SDK_INT >= 23) {
-                getWindow().getDecorView().setSystemUiVisibility(
-                    getWindow().getDecorView().getSystemUiVisibility()
-                    | android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                int flags = getWindow().getDecorView().getSystemUiVisibility();
+                int lightIcons = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                flags = darkStatusBar ? (flags & ~lightIcons) : (flags | lightIcons);
+                getWindow().getDecorView().setSystemUiVisibility(flags);
             }
         }
         getWindow().setSoftInputMode(
             android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 """
-STATUS_BAR_MARK = "setStatusBarColor(0xFFF3F3F3)"
+STATUS_BAR_MARK = "状态栏跟随系统深浅色"
+OLD_STATUS_BAR_MARK = "状态栏与内容同色"
 
 
 def _restore_debug_keystore() -> bool:
@@ -241,7 +247,7 @@ def _restore_debug_keystore() -> bool:
 
 
 def _patch_status_bar() -> bool:
-    """把状态栏染成应用底色，并强制键盘用 adjustResize。"""
+    """按系统深浅色设置状态栏，并强制键盘用 adjustResize。"""
     try:
         import pythonforandroid
     except Exception as error:  # 补丁失败不能挡住构建
@@ -271,6 +277,22 @@ def _patch_status_bar() -> bool:
         print("[android_build] 状态栏补丁已打过，跳过", flush=True)
         return True
 
+    if OLD_STATUS_BAR_MARK in source:
+        # 本地之前打过只适配浅色的旧补丁：原位替换成跟随深浅色的版本
+        old_block = re.compile(
+            r"        // " + re.escape(OLD_STATUS_BAR_MARK) + r".*?"
+            r"android\.view\.WindowManager\.LayoutParams\.SOFT_INPUT_ADJUST_RESIZE\);\n",
+            re.DOTALL,
+        )
+        patched, count = old_block.subn(STATUS_BAR_CODE, source, count=1)
+        if count != 1:
+            print("[android_build] ::warning::旧状态栏补丁结构不符，无法升级为深浅色版本", flush=True)
+            return False
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write(patched)
+        print("[android_build] 已把状态栏升级为跟随系统深浅色", flush=True)
+        return True
+
     # 插在 super.onCreate(...) 之后，此时 getWindow() 已经可用
     pattern = re.compile(r"(    public void onCreate\(Bundle savedInstanceState\) \{.*?super\.onCreate\([^;]*\);\n)", re.DOTALL)
     patched, count = pattern.subn(lambda m: m.group(1) + STATUS_BAR_CODE, source, count=1)
@@ -280,7 +302,7 @@ def _patch_status_bar() -> bool:
 
     with open(path, "w", encoding="utf-8") as stream:
         stream.write(patched)
-    print("[android_build] 已把状态栏设为应用底色，并启用 adjustResize", flush=True)
+    print("[android_build] 已按系统深浅色设置状态栏，并启用 adjustResize", flush=True)
     return True
 
 
