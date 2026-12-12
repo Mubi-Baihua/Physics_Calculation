@@ -535,9 +535,22 @@ jobs:
           python "$GITHUB_WORKSPACE/packaging/android_build.py" -v android debug 2>&1 | tee build.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
+            # 不能直接 tail：失败时 buildozer 会先甩出上百行环境变量转储，
+            # 真正的报错（p4a / gradle 的原话）都在它前面。
+            # 这里定位最后一条 "Command failed"，打印它之前的 60 行。
             echo
-            echo "======== buildozer 退出码 $status，日志最后 60 行 ========"
-            tail -n 60 build.log
+            echo "======== 真实报错（最后一条 Command failed 之前的 60 行）========"
+            fail_line="$(grep -n 'Command failed' build.log | tail -n 1 | cut -d: -f1)"
+            if [ -n "$fail_line" ]; then
+              start=$((fail_line - 60))
+              [ "$start" -lt 1 ] && start=1
+              sed -n "${start},$((fail_line - 1))p" build.log
+            else
+              tail -n 80 build.log
+            fi
+            echo
+            echo "======== 日志里的错误关键字 ========"
+            grep -nE "Traceback|ERROR|Error:|error:|Exception|No such file|not found|exit code|failed" build.log | tail -n 25 || true
             echo "======== 日志结束 ========"
           fi
           exit "$status"
