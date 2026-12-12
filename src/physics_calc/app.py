@@ -12,7 +12,7 @@ from .core import storage
 from .core.library import Library, LibraryError, load_library, set_library
 from .core.storage import read_bundled
 from .ui.main_window import MainWindow
-from .ui.theme import QSS
+from .ui.theme import QSS, palette
 
 
 def _load_data() -> tuple[Library | None, str | None]:
@@ -36,10 +36,11 @@ def main() -> int:
     app.setApplicationVersion(__version__)
     app.setOrganizationName("Physics Calculator")
     app.setStyle("Fusion")
+    app.setPalette(palette())
 
     font = QFont()
     font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", "Arial"])
-    font.setPointSize(9)
+    font.setPointSize(10)
     app.setFont(font)
     app.setStyleSheet(QSS)
 
