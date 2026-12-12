@@ -331,10 +331,18 @@ jobs:
           if [ ! -d "$SDK" ]; then echo "::error::找不到 Android SDK：$SDK"; exit 1; fi
           echo "SDK=$SDK"
 
-          # buildozer / python-for-android 找的是 <sdk>/cmdline-tools/bin/sdkmanager，
-          # 运行器却把它放在 cmdline-tools/latest/bin 下，补一个软链接。
-          if [ ! -e "$SDK/cmdline-tools/bin/sdkmanager" ] && [ -d "$SDK/cmdline-tools/latest/bin" ]; then
-            ln -sfn "$SDK/cmdline-tools/latest/bin" "$SDK/cmdline-tools/bin" || true
+          # buildozer 和 python-for-android 只认老布局的 <sdk>/tools/bin/sdkmanager，
+          # 而运行器把命令行工具放在 cmdline-tools/latest 下。
+          # 仅做 bin/lib 软链接是不行的：sdkmanager 的启动脚本会读 <sdk>/tools/lib 下的
+          # sdkmanager-classpath.jar，但 cmdline-tools 下没有 lib 目录（只有 latest/lib），
+          # 结果就是 ClassNotFoundException: com.android.sdklib.tool.sdkmanager.SdkManagerCli。
+          # 把 latest 整份复制成 tools，路径关系与官方老布局完全一致。
+          CLT="$SDK/cmdline-tools/latest"
+          if [ -x "$CLT/bin/sdkmanager" ]; then
+            rm -rf "$SDK/tools" "$SDK/cmdline-tools/bin"
+            cp -a "$CLT" "$SDK/tools"
+            echo "已把 $CLT 复制为 $SDK/tools"
+            "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --version 2>&1 | head -3 || true
           fi
 
           # 构建要复用 runner 已装的 platform / build-tools，先确保许可已接受
@@ -344,14 +352,24 @@ jobs:
             set -o pipefail
           fi
 
-          # Qt 对 android.api 有下限要求，缺哪个 platform 就补哪个（失败不致命，
-          # buildozer 后面自己也会装）
+          # Qt 对 android.api 有下限要求，缺哪个 platform 就补哪个
           API="$(python -c 'import os, sys, PySide6; sys.path.insert(0, os.path.join(os.path.dirname(PySide6.__file__), "scripts")); from deploy_lib.android.android_utilities import DEFAULT_ANDROID_API_LEVEL as n; print(n)' 2>/dev/null || echo 35)"
           echo "目标 API：$API"
           set +o pipefail
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --install \
             "platforms;android-${API}" "platform-tools" >/dev/null 2>&1 || true
           set -o pipefail
+
+          # 下面 buildozer.spec 里设了 android.skip_update，它不会再自己去补装组件，
+          # 所以这里必须确认 platform 真的在
+          if [ ! -d "$SDK/platforms/android-${API}" ]; then
+            echo "::error::缺少 Android platform ${API}，$SDK/platforms 里现有："
+            ls "$SDK/platforms" 2>/dev/null || true
+            exit 1
+          fi
+          echo "ANDROID_API=${API}" >> "$GITHUB_ENV"
+          echo "platforms："
+          ls "$SDK/platforms" 2>/dev/null || true
 
           echo "运行器已装的 NDK："
           ls "$SDK/ndk" 2>/dev/null || true
@@ -407,6 +425,9 @@ jobs:
               "version": os.environ["APK_VERSION"],
               "source.include_exts": "py,png,jpg,kv,atlas,qml,js,json",
               "source.exclude_dirs": "deployment,__pycache__,.buildozer",
+              # SDK 组件由上面的「准备 Android SDK」提前装好；关掉 buildozer 的
+              # sdkmanager --update / platform-tools 更新，少两个最容易失败的网络步骤
+              "android.skip_update": "True",
               "android.accept_sdk_license": "True",
           }
 
@@ -475,6 +496,22 @@ jobs:
               echo "  找不到 $bin"
             fi
           done
+
+          echo
+          echo "sdkmanager 能否真正列出已装组件（buildozer 就是卡在这一步）："
+          set +e
+          sm_out="$("$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --list_installed 2>&1)"
+          sm_rc=$?
+          set -e
+          echo "$sm_out" | head -8
+          if [ "$sm_rc" -ne 0 ]; then
+            echo "::error::$SDK/tools/bin/sdkmanager 不可用（返回码 $sm_rc）"
+            exit 1
+          fi
+
+          echo
+          echo "platforms："
+          ls "$SDK/platforms" 2>&1 || true
 
           echo
           echo "NDK："
