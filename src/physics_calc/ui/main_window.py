@@ -138,6 +138,7 @@ class MainWindow(QMainWindow):
         self._active_import_dialog: QFileDialog | None = None
         self._editing_json_name: str | None = None
         self._state_restored = False
+        self._mobile_full_window_height = 0
         # 截图 / 测试时可以关掉「记住布局」
         self.remember_layout = os.environ.get("PHYSICS_CALC_NO_STATE") != "1"
         # 手机上不用可拖动的面板：固定成「标签区 / 计算 / 输入」三段
@@ -436,6 +437,8 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if self.mobile:
             self._apply_mobile_compact()
+            if hasattr(self, "keyboard_spacer"):
+                QTimer.singleShot(0, self._on_keyboard_rect)
 
     def _install_keyboard_guard(self) -> None:
         """订阅软键盘矩形变化，键盘一弹出就把界面顶到键盘上沿。
@@ -452,6 +455,7 @@ class MainWindow(QMainWindow):
                     signal.connect(self._on_keyboard_rect)
         screen = self.screen() or QGuiApplication.primaryScreen()
         if screen is not None:
+            self._mobile_full_window_height = screen.geometry().height()
             screen.availableGeometryChanged.connect(self._on_keyboard_rect)
         app = QGuiApplication.instance()
         if app is not None:
@@ -499,20 +503,16 @@ class MainWindow(QMainWindow):
         window: QRect,
         keyboard: QRect,
         window_height: int,
-        screen_height: int,
+        full_window_height: int,
         keyboard_visible: bool,
     ) -> int:
-        if screen_height > 0 and window_height < screen_height * 0.9:
+        if full_window_height > 0 and window_height < full_window_height * 0.9:
             return 0
         spacer = cls._overlap_spacer(window, keyboard, window_height)
-        if spacer == 0 and keyboard_visible:
-            # 部分 Android 恢复后键盘矩形坐标系会变化；未 resize 的窗口仍被键盘遮挡。
-            height = (
-                keyboard.height()
-                if not keyboard.isEmpty()
-                else round(screen_height * 0.38)
-            )
-            spacer = min(height, max(0, window_height // 2))
+        if spacer == 0 and keyboard_visible and keyboard.isEmpty():
+            height = round(full_window_height * 0.38)
+            limit = min(round(full_window_height * 0.45), window_height // 2)
+            spacer = min(height, max(0, limit))
         return spacer
 
     def _on_keyboard_rect(self) -> None:
@@ -520,7 +520,7 @@ class MainWindow(QMainWindow):
 
         以前用「键盘高度 −（屏幕高 − 窗口高）」估算，真机上两个高度的单位/基准
         可能不一致：系统已经把窗口压到键盘上方了，却仍算出一大截占位，把输入区
-        顶到屏幕顶端、中间留出一大块空白。现在直接看键盘矩形与窗口矩形的交集，
+        顶到屏幕顶端、中间留出一大块空白。现在直接用窗口坐标计算键盘与窗口的交集，
         重叠多少补多少；系统已 resize 时交集为 0，就一点都不补。
         """
         if not hasattr(self, "keyboard_spacer"):
@@ -534,16 +534,18 @@ class MainWindow(QMainWindow):
         keyboard_visible = im is not None and im.isVisible()
         if keyboard_visible and rect is not None and not rect.isEmpty():
             keyboard = rect
-        elif keyboard_visible:
-            # 少数平台只报「键盘可见」而不给矩形：估一个合理的键盘区域
-            h = round(screen_h * 0.38)
-            keyboard = QRect(0, screen_h - h, self.width(), h)
+        elif self.height() > 0 and (
+            self._mobile_full_window_height == 0
+            or self.height() >= self._mobile_full_window_height * 0.9
+        ):
+            self._mobile_full_window_height = self.height()
 
+        full_height = self._mobile_full_window_height or screen_h
         spacer = self._mobile_keyboard_spacer(
-            self.geometry(),
+            QRect(0, 0, self.width(), self.height()),
             keyboard,
             self.height(),
-            screen_h,
+            full_height,
             keyboard_visible,
         )
         if spacer != self.keyboard_spacer.height():
@@ -562,7 +564,9 @@ class MainWindow(QMainWindow):
         # 布局还没重算，直接读子控件会拿到旧值。
         height = self.height() - self.keyboard_spacer.height()
         screen = self.screen() or QGuiApplication.primaryScreen()
-        full = screen.geometry().height() if screen is not None else max(900, height)
+        full = self._mobile_full_window_height or (
+            screen.geometry().height() if screen is not None else max(900, height)
+        )
         compact = height < full * 0.72
         if compact == getattr(self, "_mobile_compact", None):
             return

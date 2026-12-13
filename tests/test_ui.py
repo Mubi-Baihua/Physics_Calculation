@@ -66,12 +66,12 @@ class UiHelperTests(unittest.TestCase):
             MainWindow._overlap_spacer(window, QRect(0, 600, 400, 300), 800), 199
         )
 
-    def test_mobile_keyboard_spacer_handles_resume_coordinate_mismatch(self) -> None:
+    def test_mobile_keyboard_spacer_uses_window_coordinates_and_limits_estimate(self) -> None:
         window = QRect(0, 0, 400, 800)
-        keyboard = QRect(0, 800, 400, 300)
+        keyboard = QRect(0, 500, 400, 300)
         self.assertEqual(
             MainWindow._mobile_keyboard_spacer(window, keyboard, 800, 800, True),
-            300,
+            299,
         )
         self.assertEqual(
             MainWindow._mobile_keyboard_spacer(window, QRect(), 800, 800, True),
@@ -79,6 +79,12 @@ class UiHelperTests(unittest.TestCase):
         )
         self.assertEqual(
             MainWindow._mobile_keyboard_spacer(window, keyboard, 600, 800, True), 0
+        )
+        self.assertEqual(
+            MainWindow._mobile_keyboard_spacer(
+                window, QRect(0, 800, 400, 300), 800, 800, True
+            ),
+            0,
         )
 
     def test_system_theme_scheme_and_override(self) -> None:
@@ -289,6 +295,18 @@ class UiHelperTests(unittest.TestCase):
         page.editRequested.connect(requested.append)
         buttons["编辑 formulas.json"].click()
         self.assertEqual(requested, ["formulas"])
+
+    def test_settings_links_open_without_keyboard_focus_outline(self) -> None:
+        page = SettingsPage(show_open_dir=False, show_import=False, show_json_editor=True)
+        links = [
+            label
+            for label in page.findChildren(QLabel)
+            if label.openExternalLinks()
+        ]
+        self.assertTrue(links)
+        for link in links:
+            self.assertEqual(link.textInteractionFlags(), Qt.LinksAccessibleByMouse)
+            self.assertEqual(link.focusPolicy(), Qt.NoFocus)
 
     def test_mobile_json_editor_validates_and_saves_current_file(self) -> None:
         original_library = get_library()

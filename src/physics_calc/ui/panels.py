@@ -1844,7 +1844,8 @@ class SettingsPage(QWidget):
             # 链接用富文本，点了直接交给系统浏览器
             link = QLabel(f'<a href="{value}">{value}</a>')
             link.setOpenExternalLinks(True)
-            link.setTextInteractionFlags(Qt.TextBrowserInteraction)
+            link.setTextInteractionFlags(Qt.LinksAccessibleByMouse)
+            link.setFocusPolicy(Qt.NoFocus)
         else:
             # 非网址（邮箱等）只是展示，不允许拖选
             link = QLabel(value)
