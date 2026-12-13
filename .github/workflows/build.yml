@@ -170,7 +170,7 @@ jobs:
           if (-not $iscc) { throw '未找到 ISCC.exe，无法生成安装包' }
           Write-Host "使用编译器：$iscc"
 
-          $script = Join-Path $env:GITHUB_WORKSPACE '.github\inno\PhysicsCalculation.iss'
+          $script = Join-Path $env:GITHUB_WORKSPACE '.github\inno\PhysicsCalculator.iss'
           & $iscc `
             "/DMyAppVersion=$env:VERSION" `
             "/DOutputBaseFilename=$env:SETUP_BASE" `

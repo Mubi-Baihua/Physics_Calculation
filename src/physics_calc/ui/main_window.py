@@ -380,14 +380,14 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self._warm_up_mobile_pages)
 
     def _fix_mobile_input_height(self) -> None:
-        """polish 之后按真实内容高度固定输入区，键盘弹出也不会被压扁。
+        """polish 之后按真实内容高度设置输入区下限，键盘弹出也不会被压扁。
 
         QSS 会重算 minimumSizeHint，构造时设的最小高度可能偏小；这里在界面
-        显示后再量一次，把输入框、快捷键排、三个按钮的高度一次性锁住。
+        显示后再量一次，确保输入框、快捷键排和三个按钮完整可见。高度不能锁死，
+        因为识别到歧义量时还会动态显示单选项。
         """
         hint = self.input_panel.minimumSizeHint().height()
         self.input_panel.setMinimumHeight(hint)
-        self.input_panel.setMaximumHeight(hint)
 
     def show_main_page(self) -> None:
         """从设置页回到主界面。"""
@@ -724,6 +724,8 @@ class MainWindow(QMainWindow):
             return
         self._last_text = text
         self.input_panel.set_ambiguities(command.ambiguities)
+        if self.mobile:
+            QTimer.singleShot(0, self._fix_mobile_input_height)
         outcome = run_command(command, self._assigned_values(), self.preferred)
         self.results_panel.show_outcome(outcome)
         self.input_panel.refresh_preview()

@@ -267,6 +267,9 @@ class InputPanel(QWidget):
         self.set_keypad_visible(enabled)
         if enabled:
             self.set_mobile_order()
+            self.keypad.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            for button in self.keypad.findChildren(QPushButton, "Key"):
+                button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         for button in (self.run_button, self.help_button, self.settings_button):
             # 动态属性交给 QSS 的 [touch="true"] 规则保证最小高度；polish 一次让
             # 样式立即生效，否则应用全局样式表时会把显式 minimumHeight 覆盖掉
@@ -458,6 +461,8 @@ class ResultsPanel(QWidget):
         self.placeholder = QLabel("还没有计算记录")
         self.placeholder.setObjectName("Placeholder")
         self.placeholder.setAlignment(Qt.AlignCenter)
+        self.placeholder.setWordWrap(True)
+        self.placeholder.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
 
         self.notes = QLabel()
         self.notes.setWordWrap(True)
