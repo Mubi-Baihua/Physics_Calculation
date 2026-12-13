@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QDialogButtonBox,
     QDialog,
     QHeaderView,
+    QLabel,
     QLineEdit,
     QScrollArea,
     QTableWidgetItem,
@@ -63,6 +64,21 @@ class UiHelperTests(unittest.TestCase):
         )
         self.assertEqual(
             MainWindow._overlap_spacer(window, QRect(0, 600, 400, 300), 800), 199
+        )
+
+    def test_mobile_keyboard_spacer_handles_resume_coordinate_mismatch(self) -> None:
+        window = QRect(0, 0, 400, 800)
+        keyboard = QRect(0, 800, 400, 300)
+        self.assertEqual(
+            MainWindow._mobile_keyboard_spacer(window, keyboard, 800, 800, True),
+            300,
+        )
+        self.assertEqual(
+            MainWindow._mobile_keyboard_spacer(window, QRect(), 800, 800, True),
+            304,
+        )
+        self.assertEqual(
+            MainWindow._mobile_keyboard_spacer(window, keyboard, 600, 800, True), 0
         )
 
     def test_system_theme_scheme_and_override(self) -> None:
@@ -217,6 +233,15 @@ class UiHelperTests(unittest.TestCase):
         settings_host = window.mobile_stack.widget(1)
         settings_area = settings_host.findChild(QScrollArea)
         settings_page = settings_area.widget()
+        settings_title = next(
+            label
+            for label in settings_host.findChildren(QLabel)
+            if label.text() == "设置"
+        )
+        title_center = settings_title.mapTo(
+            settings_host, QPoint(settings_title.width() // 2, 0)
+        ).x()
+        self.assertLessEqual(abs(title_center - settings_host.width() // 2), 1)
         self.assertLessEqual(settings_page.width(), settings_area.viewport().width())
         for child in settings_page.findChildren(QWidget):
             if child.isVisible() and child.width():
@@ -233,6 +258,14 @@ class UiHelperTests(unittest.TestCase):
         self.assertLessEqual(
             window.json_editor_page.width(),
             window.width(),
+        )
+        title_center = window.json_editor_page.title.mapTo(
+            window.json_editor_page,
+            QPoint(window.json_editor_page.title.width() // 2, 0),
+        ).x()
+        self.assertLessEqual(
+            abs(title_center - window.json_editor_page.width() // 2),
+            1,
         )
         for child in window.json_editor_page.findChildren(QWidget):
             if child.isVisible() and child.width():

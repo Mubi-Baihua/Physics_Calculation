@@ -423,12 +423,14 @@ class MainWindow(QMainWindow):
         """从设置页回到主界面。"""
         if self.mobile and hasattr(self, "mobile_stack"):
             self.mobile_stack.setCurrentIndex(0)
+            self._schedule_mobile_keyboard_refresh()
 
     def show_settings_page(self) -> None:
         """从 JSON 编辑器返回设置页。"""
         if self.mobile and hasattr(self, "mobile_stack"):
             self.json_editor_page.editor.clearFocus()
             self.mobile_stack.setCurrentIndex(1)
+            self._schedule_mobile_keyboard_refresh()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -460,7 +462,13 @@ class MainWindow(QMainWindow):
         if not self.mobile or state != Qt.ApplicationActive:
             return
         # Android restores the Activity, window size, and IME on separate callbacks.
-        for delay in (0, 120, 320):
+        self._schedule_mobile_keyboard_refresh()
+
+    def _schedule_mobile_keyboard_refresh(self) -> None:
+        if not self.mobile:
+            return
+        # Android may restore the window size and keyboard rectangle after activation.
+        for delay in (0, 120, 320, 600, 900):
             QTimer.singleShot(delay, self._refresh_mobile_keyboard_layout)
 
     def _refresh_mobile_keyboard_layout(self) -> None:
@@ -485,6 +493,28 @@ class MainWindow(QMainWindow):
             return 0
         return min(bottom - top, max(0, window_height // 2))
 
+    @classmethod
+    def _mobile_keyboard_spacer(
+        cls,
+        window: QRect,
+        keyboard: QRect,
+        window_height: int,
+        screen_height: int,
+        keyboard_visible: bool,
+    ) -> int:
+        if screen_height > 0 and window_height < screen_height * 0.9:
+            return 0
+        spacer = cls._overlap_spacer(window, keyboard, window_height)
+        if spacer == 0 and keyboard_visible:
+            # 部分 Android 恢复后键盘矩形坐标系会变化；未 resize 的窗口仍被键盘遮挡。
+            height = (
+                keyboard.height()
+                if not keyboard.isEmpty()
+                else round(screen_height * 0.38)
+            )
+            spacer = min(height, max(0, window_height // 2))
+        return spacer
+
     def _on_keyboard_rect(self) -> None:
         """只在键盘真正盖住窗口时补占位，且只补被盖住的那一段。
 
@@ -501,19 +531,21 @@ class MainWindow(QMainWindow):
         screen_h = screen.geometry().height() if screen is not None else self.height()
 
         keyboard = QRect()
-        if rect is not None and not rect.isEmpty():
+        keyboard_visible = im is not None and im.isVisible()
+        if keyboard_visible and rect is not None and not rect.isEmpty():
             keyboard = rect
-        elif im is not None and im.isVisible():
+        elif keyboard_visible:
             # 少数平台只报「键盘可见」而不给矩形：估一个合理的键盘区域
             h = round(screen_h * 0.38)
             keyboard = QRect(0, screen_h - h, self.width(), h)
 
-        spacer = self._overlap_spacer(self.geometry(), keyboard, self.height())
-        # 兜底：真机上系统已用 adjustResize 把窗口压到键盘上方时，窗口高度会明显
-        # 小于整屏。这时键盘矩形无论给出什么坐标，都不能再补占位——否则重复补偿
-        # 会把输入区顶到屏幕顶端、中间留出一大块空白。宁可少补，也不顶飞界面。
-        if screen is not None and self.height() < screen_h * 0.9:
-            spacer = 0
+        spacer = self._mobile_keyboard_spacer(
+            self.geometry(),
+            keyboard,
+            self.height(),
+            screen_h,
+            keyboard_visible,
+        )
         if spacer != self.keyboard_spacer.height():
             self.keyboard_spacer.setFixedHeight(spacer)
         self._apply_mobile_compact()
@@ -696,6 +728,8 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         kind = event.type()
+        if self.mobile and obj is self.input_panel.edit and kind == QEvent.FocusIn:
+            self._schedule_mobile_keyboard_refresh()
         if kind in (QEvent.KeyPress, QEvent.KeyRelease) and event.key() == Qt.Key_Back:
             # 按下时处理，抬起直接吞掉，避免一次手势走两遍
             if kind == QEvent.KeyPress:

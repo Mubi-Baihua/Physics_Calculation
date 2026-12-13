@@ -1892,6 +1892,9 @@ class JsonEditorPage(QWidget):
         self.title.setObjectName("SectionTitle")
         self.title.setAlignment(Qt.AlignCenter)
         header.addWidget(self.title, 1)
+        right_pad = QWidget()
+        right_pad.setFixedWidth(self.back_button.sizeHint().width())
+        header.addWidget(right_pad)
         layout.addLayout(header)
 
         self.editor = QPlainTextEdit()
