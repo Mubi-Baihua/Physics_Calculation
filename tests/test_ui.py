@@ -2,26 +2,51 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from PySide6.QtCore import QRect  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QFont  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QDialogButtonBox,
+    QDialog,
+    QHeaderView,
+    QLineEdit,
+    QScrollArea,
+    QTableWidgetItem,
+    QTreeWidgetItem,
+    QWidget,
+)
+from physics_calc.core import storage  # noqa: E402
+from physics_calc.core.library import get_library, set_library  # noqa: E402
 from physics_calc.ui.main_window import MainWindow, normalize_variable_name  # noqa: E402
-from physics_calc.ui.panels import InputPanel, ResultsPanel  # noqa: E402
+from physics_calc.ui.panels import InputPanel, ResultsPanel, SettingsPage  # noqa: E402
+from physics_calc.ui.theme import apply_theme, dark_from_scheme  # noqa: E402
 
 
 class UiHelperTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyle("Fusion")
+        apply_theme(cls.app, False)
+        font = QFont()
+        font.setFamilies(
+            ["Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", "Arial"]
+        )
+        font.setPointSize(10)
+        cls.app.setFont(font)
 
     def test_normalize_variable_name(self) -> None:
         self.assertEqual(normalize_variable_name(" X "), "x")
@@ -39,6 +64,15 @@ class UiHelperTests(unittest.TestCase):
         self.assertEqual(
             MainWindow._overlap_spacer(window, QRect(0, 600, 400, 300), 800), 199
         )
+
+    def test_system_theme_scheme_and_override(self) -> None:
+        with patch.dict(os.environ, {"PHYSICS_CALC_THEME": ""}):
+            self.assertTrue(dark_from_scheme(Qt.ColorScheme.Dark))
+            self.assertFalse(dark_from_scheme(Qt.ColorScheme.Light))
+        with patch.dict(os.environ, {"PHYSICS_CALC_THEME": "light"}):
+            self.assertFalse(dark_from_scheme(Qt.ColorScheme.Dark))
+        with patch.dict(os.environ, {"PHYSICS_CALC_THEME": "dark"}):
+            self.assertTrue(dark_from_scheme(Qt.ColorScheme.Light))
 
     def test_long_result_error_wraps_in_narrow_panel(self) -> None:
         panel = ResultsPanel()
@@ -78,6 +112,201 @@ class UiHelperTests(unittest.TestCase):
         )
 
         self.assertGreater(panel.minimumSizeHint().height(), before)
+
+    def test_mobile_layout_fits_with_error_and_ambiguity(self) -> None:
+        window = MainWindow(mobile=True)
+        window.setGeometry(0, 0, 411, 914)
+        window.show()
+        self.app.processEvents()
+
+        for index in range(window.mobile_tabs.count()):
+            window.mobile_tabs.setCurrentIndex(index)
+            self.app.processEvents()
+            area = window.mobile_tabs.widget(index)
+            page = area.widget()
+            self.assertLessEqual(
+                page.width(),
+                area.viewport().width(),
+                window.mobile_tabs.tabText(index),
+            )
+            for child in page.findChildren(QWidget):
+                if child.isVisible() and child.width():
+                    position = child.mapTo(page, QPoint(0, 0))
+                    self.assertLessEqual(
+                        position.x() + child.width(),
+                        page.width(),
+                        f"{window.mobile_tabs.tabText(index)}: {child.objectName()}",
+                    )
+
+        window.mobile_tabs.setCurrentIndex(2)
+        formula_tree = window.formula_panel.tree
+        fraction_item = None
+        for index in range(formula_tree.topLevelItemCount()):
+            category = formula_tree.topLevelItem(index)
+            for row in range(category.childCount()):
+                item = category.child(row)
+                formula = item.data(0, Qt.UserRole)
+                if getattr(formula, "equation", "").replace(" ", "") == "p=F/S":
+                    fraction_item = item
+                    break
+        self.assertIsNotNone(fraction_item, "p=F/S formula should be in the formula table")
+        formula_tree.setCurrentItem(fraction_item)
+        formula_tree.topLevelItem(0).addChild(
+            QTreeWidgetItem(["x" * 100 + " / S", "超宽公式" * 20])
+        )
+        formula_tree.header().resizeSections(QHeaderView.ResizeToContents)
+        self.app.processEvents()
+        self.assertGreater(formula_tree.horizontalScrollBar().maximum(), 0)
+        self.assertTrue(formula_tree.horizontalScrollBar().isVisible())
+        self.assertLessEqual(
+            formula_tree.width(),
+            window.mobile_tabs.widget(2).viewport().width(),
+        )
+        self.assertLessEqual(
+            window.mobile_tabs.widget(2).widget().width(),
+            window.mobile_tabs.widget(2).viewport().width(),
+        )
+
+        window.mobile_tabs.setCurrentIndex(3)
+        unit_table = window.unit_panel.table
+        row = unit_table.rowCount()
+        unit_table.insertRow(row)
+        for column, text in enumerate(("unit" * 20, "1" * 40, "conversion " * 20)):
+            unit_table.setItem(row, column, QTableWidgetItem(text))
+        unit_table.horizontalHeader().resizeSections(QHeaderView.ResizeToContents)
+        self.app.processEvents()
+        self.assertGreater(unit_table.horizontalScrollBar().maximum(), 0)
+        self.assertTrue(unit_table.horizontalScrollBar().isVisible())
+        self.assertLessEqual(
+            unit_table.width(),
+            window.mobile_tabs.widget(3).viewport().width(),
+        )
+        self.assertLessEqual(
+            window.mobile_tabs.widget(3).widget().width(),
+            window.mobile_tabs.widget(3).viewport().width(),
+        )
+
+        window.submit("50%,20N", remember=False)
+        self.app.processEvents()
+
+        panel = window.input_panel
+        self.assertTrue(panel.choice_host.isVisible())
+        controls = panel.keypad.findChildren(type(panel.run_button), "Key")
+        controls.extend([panel.run_button, panel.help_button, panel.settings_button])
+        self.assertLessEqual(window.width(), 411)
+        self.assertTrue(all(control.geometry().right() < panel.width() for control in controls))
+        self.assertLess(
+            panel.button_row.geometry().bottom(),
+            panel.edit.geometry().top(),
+        )
+
+        window.results_panel._show_placeholder(
+            "表达式包含多个未知量：压强（p）、力（F）、受力面积（S）。"
+            "请先为其赋值，或使用分号联立求解。",
+            error=True,
+        )
+        self.app.processEvents()
+        self.assertLessEqual(window.width(), 411)
+        self.assertLessEqual(
+            window.results_panel.placeholder.geometry().right(),
+            window.results_panel.width(),
+        )
+
+        window.show_settings()
+        self.app.processEvents()
+        settings_host = window.mobile_stack.widget(1)
+        settings_area = settings_host.findChild(QScrollArea)
+        settings_page = settings_area.widget()
+        self.assertLessEqual(settings_page.width(), settings_area.viewport().width())
+        for child in settings_page.findChildren(QWidget):
+            if child.isVisible() and child.width():
+                position = child.mapTo(settings_page, QPoint(0, 0))
+                self.assertLessEqual(
+                    position.x() + child.width(),
+                    settings_page.width(),
+                    f"设置页：{child.objectName()}",
+                )
+
+        window.json_editor_page.set_document("formulas.json", "{}")
+        window.mobile_stack.setCurrentIndex(2)
+        self.app.processEvents()
+        self.assertLessEqual(
+            window.json_editor_page.width(),
+            window.width(),
+        )
+        for child in window.json_editor_page.findChildren(QWidget):
+            if child.isVisible() and child.width():
+                position = child.mapTo(window.json_editor_page, QPoint(0, 0))
+                self.assertLessEqual(
+                    position.x() + child.width(),
+                    window.json_editor_page.width(),
+                    f"JSON 编辑器：{child.objectName()}",
+                )
+        window.close()
+
+    def test_mobile_settings_edit_json_without_import_buttons(self) -> None:
+        page = SettingsPage(show_open_dir=False, show_import=False, show_json_editor=True)
+        buttons = {button.text(): button for button in page.findChildren(type(page.check_button))}
+        self.assertIn("编辑 formulas.json", buttons)
+        self.assertIn("编辑 units.json", buttons)
+        self.assertIn("编辑 variables.json", buttons)
+        self.assertFalse(any(text.startswith("导入 ") for text in buttons))
+
+        requested: list[str] = []
+        page.editRequested.connect(requested.append)
+        buttons["编辑 formulas.json"].click()
+        self.assertEqual(requested, ["formulas"])
+
+    def test_mobile_json_editor_validates_and_saves_current_file(self) -> None:
+        original_library = get_library()
+        window = MainWindow(mobile=True)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                with patch.dict(os.environ, {storage.ENV_OVERRIDE: directory}):
+                    storage.ensure_user_files()
+                    formulas_path = Path(directory) / storage.FILES["formulas"]
+                    formulas_path.write_text("{", encoding="utf-8")
+
+                    window.edit_mobile_json("formulas")
+                    self.assertEqual(window.mobile_stack.currentIndex(), 2)
+                    self.assertEqual(window.json_editor_page.editor.toPlainText(), "{")
+                    window.save_mobile_json("{")
+                    self.assertEqual(formulas_path.read_text(encoding="utf-8"), "{")
+                    self.assertEqual(window.json_editor_page.message.objectName(), "Error")
+
+                    formulas = storage.read_bundled("formulas")
+                    formulas["formulas"][0]["note"] = "应用内编辑保存"
+                    window.save_mobile_json(json.dumps(formulas, ensure_ascii=False, indent=2))
+                    self.assertEqual(
+                        storage.read_user("formulas")["formulas"][0]["note"],
+                        "应用内编辑保存",
+                    )
+                    self.assertIn("已保存", window.json_editor_page.message.text())
+        finally:
+            window.close()
+            set_library(original_library)
+
+    def test_right_click_assignment_disables_invalid_variable_names(self) -> None:
+        window = MainWindow(mobile=True)
+        window.submit("U=6V,R=4Ω", remember=False)
+
+        def enter_name() -> None:
+            dialog = QApplication.activeModalWidget()
+            self.assertIsInstance(dialog, QDialog)
+            line_edit = dialog.findChild(QLineEdit)
+            button_box = dialog.findChild(QDialogButtonBox)
+            ok_button = button_box.button(QDialogButtonBox.Ok)
+            line_edit.setText("xy")
+            self.assertFalse(ok_button.isEnabled())
+            line_edit.setText("X")
+            self.assertTrue(ok_button.isEnabled())
+            ok_button.click()
+
+        QTimer.singleShot(0, enter_name)
+        window.assign_current()
+        self.assertIn("x", window.assigned)
+        self.assertNotIn("xy", window.assigned)
+        window.close()
 
 
 if __name__ == "__main__":

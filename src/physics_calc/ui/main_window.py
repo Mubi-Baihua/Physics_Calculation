@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 from fractions import Fraction
@@ -24,6 +25,7 @@ from PySide6.QtGui import (
     QRegularExpressionValidator,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QDialog,
     QDialogButtonBox,
@@ -32,7 +34,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -57,6 +58,7 @@ from ..core.library import (
     reload_library,
     resolve_unit,
     save_library,
+    set_library,
     to_si,
 )
 from .contextmenu import is_mobile_platform
@@ -67,11 +69,13 @@ from .panels import (
     HelpDialog,
     HistoryPanel,
     InputPanel,
+    JsonEditorPage,
     ResultsPanel,
     SettingsDialog,
     SettingsPage,
     UnitDialog,
     UnitPanel,
+    fit_dialog,
 )
 
 LAYOUT_VERSION = 5
@@ -132,6 +136,7 @@ class MainWindow(QMainWindow):
         self._last_text = ""
         self._settings_dialog: QDialog | None = None
         self._active_import_dialog: QFileDialog | None = None
+        self._editing_json_name: str | None = None
         self._state_restored = False
         # 截图 / 测试时可以关掉「记住布局」
         self.remember_layout = os.environ.get("PHYSICS_CALC_NO_STATE") != "1"
@@ -167,9 +172,12 @@ class MainWindow(QMainWindow):
         self.formula_panel = FormulaPanel()
         self.unit_panel = UnitPanel()
         self.assign_panel = AssignPanel()
-        # 手机端「设置」是独立的一页；桌面端把它装进对话框，内容完全一样，
-        # 三份 JSON 的导入也都在设置里（电脑端已经不再有「文件」菜单）
-        self.settings_page = SettingsPage(show_open_dir=not self.mobile)
+        # 手机端设置页提供应用内 JSON 编辑；桌面端设置窗口保留外部 JSON 导入。
+        self.settings_page = SettingsPage(
+            show_open_dir=not self.mobile,
+            show_import=not self.mobile,
+            show_json_editor=self.mobile,
+        )
 
         if self.mobile:
             # 手机上每块面板都要能挤进窄屏，最小尺寸交给外层布局决定
@@ -183,7 +191,7 @@ class MainWindow(QMainWindow):
                 self.settings_page,
             ):
                 panel.setMinimumSize(0, 0)
-            self._narrow_result_columns()
+            self._fit_mobile_results_table()
             # 「计算」和「语法」在手机上做成同样大小，手指好点
             self.input_panel.set_touch_mode(True)
         else:
@@ -205,28 +213,46 @@ class MainWindow(QMainWindow):
             self._fit_mobile_tables()
         self._refresh_assignments()
 
-    def _narrow_result_columns(self) -> None:
-        """手机屏只有四百多 dp，「依据」之外的四列压窄，给算式留出空间。"""
+    def _fit_mobile_results_table(self) -> None:
+        """结果列按内容取宽；窄屏时通过表格底部的横向滚动条查看。"""
         header = self.results_panel.tree.header()
         header.setMinimumSectionSize(28)
-        self.results_panel.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        for column, width in ((0, 92), (1, 74), (2, 56), (3, 42)):
-            self.results_panel.tree.setColumnWidth(column, width)
+        self._enable_mobile_table_scroll(self.results_panel.tree)
+        for column in range(self.results_panel.tree.columnCount()):
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+
+    @staticmethod
+    def _enable_mobile_table_scroll(table: QAbstractItemView) -> None:
+        table.setMinimumWidth(0)
+        scroll_bar = table.horizontalScrollBar()
+        scroll_bar.setFixedHeight(16)
+        policy = (
+            Qt.ScrollBarAlwaysOn
+            if scroll_bar.maximum() > scroll_bar.minimum()
+            else Qt.ScrollBarAsNeeded
+        )
+        table.setHorizontalScrollBarPolicy(policy)
+        if not table.property("mobileScrollBarConnected"):
+            scroll_bar.rangeChanged.connect(
+                lambda minimum, maximum, view=table: view.setHorizontalScrollBarPolicy(
+                    Qt.ScrollBarAlwaysOn if maximum > minimum else Qt.ScrollBarAsNeeded
+                )
+            )
+            table.setProperty("mobileScrollBarConnected", True)
 
     def _fit_mobile_tables(self) -> None:
-        """窄屏上所有表格都改成按可用宽度分配，不许把页面往右撑。"""
-        for tree in (self.formula_panel.tree,):
-            tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            header = tree.header()
+        """超宽列在表格内部横向滚动，表格和页面本身仍限于屏幕宽度。"""
+        tables = (
+            (self.formula_panel.tree, self.formula_panel.tree.header()),
+            (self.unit_panel.table, self.unit_panel.table.horizontalHeader()),
+            (self.assign_panel.const_table, self.assign_panel.const_table.horizontalHeader()),
+            (self.assign_panel.table, self.assign_panel.table.horizontalHeader()),
+        )
+        for table, header in tables:
+            self._enable_mobile_table_scroll(table)
             header.setMinimumSectionSize(32)
-            for column in range(tree.columnCount()):
-                header.setSectionResizeMode(column, QHeaderView.Stretch)
-        table = self.unit_panel.table
-        table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        header = table.horizontalHeader()
-        header.setMinimumSectionSize(32)
-        for column in range(table.columnCount()):
-            header.setSectionResizeMode(column, QHeaderView.Stretch)
+            for column in range(table.columnCount()):
+                header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
 
     def _dock(self, panel: QWidget, title: str, name: str) -> QDockWidget:
         dock = QDockWidget(title, self)
@@ -294,10 +320,9 @@ class MainWindow(QMainWindow):
         return area
 
     def _build_mobile_layout(self) -> None:
-        """手机：主界面三段式 + 一个铺满整屏的独立设置页。
+        """手机：主界面三段式，设置与 JSON 编辑各占一个整屏页面。
 
-        两段界面放在 QStackedWidget 里：设置不是标签页、也不是对话框，
-        切过去时上下左右都是它自己，键盘也不会压在输入框上。
+        独立页面放在 QStackedWidget 里：设置和编辑器都不是标签页或对话框。
         """
         # 手机上没地方放菜单栏和状态栏，语法说明走输入框旁的按钮
         self.menuBar().hide()
@@ -373,6 +398,11 @@ class MainWindow(QMainWindow):
         page_layout.addWidget(self._scroll(self.settings_page), 1)
         self.mobile_stack.addWidget(settings_host)
 
+        self.json_editor_page = JsonEditorPage()
+        self.json_editor_page.backRequested.connect(self.show_settings_page)
+        self.json_editor_page.saveRequested.connect(self.save_mobile_json)
+        self.mobile_stack.addWidget(self.json_editor_page)
+
         # 输入框贴着屏幕底部，键盘弹出时正好在键盘上方
         self.input_panel.edit.setFocus()
         self._install_keyboard_guard()
@@ -393,6 +423,12 @@ class MainWindow(QMainWindow):
         """从设置页回到主界面。"""
         if self.mobile and hasattr(self, "mobile_stack"):
             self.mobile_stack.setCurrentIndex(0)
+
+    def show_settings_page(self) -> None:
+        """从 JSON 编辑器返回设置页。"""
+        if self.mobile and hasattr(self, "mobile_stack"):
+            self.json_editor_page.editor.clearFocus()
+            self.mobile_stack.setCurrentIndex(1)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -624,6 +660,7 @@ class MainWindow(QMainWindow):
         self.input_panel.edit.textEdited.connect(lambda _text: self.choices.clear())
         self.input_panel.helpRequested.connect(self.show_help)
         self.input_panel.settingsRequested.connect(self.show_settings)
+        self.settings_page.editRequested.connect(self.edit_mobile_json)
         self.history_panel.replay.connect(self._replay)
         self.history_panel.previewRequested.connect(self.show_history_entry)
         self.formula_panel.insertRequested.connect(self._insert_formula)
@@ -677,9 +714,14 @@ class MainWindow(QMainWindow):
             return
         if QGuiApplication.inputMethod().isVisible():
             QGuiApplication.inputMethod().hide()
-            self.input_panel.edit.clearFocus()
+            focused = QApplication.focusWidget()
+            if focused is not None:
+                focused.clearFocus()
             return
         if self.mobile and self.mobile_stack.currentIndex() != 0:
+            if self.mobile_stack.currentIndex() == 2:
+                self.show_settings_page()
+                return
             self.show_main_page()
             return
         if self.mobile and self.mobile_tabs.currentIndex() != 0:
@@ -789,10 +831,11 @@ class MainWindow(QMainWindow):
             return
         if letter is None:
             default = row.symbol.lower() if len(row.symbol) == 1 and row.symbol.isascii() else ""
-            letter, ok = QInputDialog.getText(
-                self, "赋给字母", f"把「{row.symbol} = {row.decimal} {row.unit}」赋给哪个字母？", text=default
+            letter = self._request_variable_name(
+                default,
+                f"把「{row.symbol} = {row.decimal} {row.unit}」赋给哪个字母？",
             )
-            if not ok:
+            if letter is None:
                 return
         # 字母变量一律小写：Ctrl+Shift+A 这样的组合键给过来的也是大写字母
         letter = (letter or "").strip().lower()
@@ -810,40 +853,44 @@ class MainWindow(QMainWindow):
             f"已将 {letter} 设为 {row.decimal}{unit}；在输入中引用该字母时生效。", 6000
         )
 
+    def _request_variable_name(self, candidate: str, prompt: str) -> str | None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("变量名")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(f"{prompt}\n变量名只能是一个英文字母。"))
+        line_edit = QLineEdit(candidate)
+        line_edit.setValidator(
+            QRegularExpressionValidator(QRegularExpression("[A-Za-z]"), line_edit)
+        )
+        layout.addWidget(line_edit)
+        button_box = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=dialog
+        )
+        ok_button = button_box.button(QDialogButtonBox.Ok)
+        ok_button.setEnabled(line_edit.hasAcceptableInput())
+        line_edit.textChanged.connect(
+            lambda _text: ok_button.setEnabled(line_edit.hasAcceptableInput())
+        )
+        button_box.accepted.connect(dialog.accept)
+        button_box.rejected.connect(dialog.reject)
+        layout.addWidget(button_box)
+        fit_dialog(dialog, 420)
+        if dialog.exec() != QDialog.Accepted:
+            return None
+        return normalize_variable_name(line_edit.text())
+
     def add_variable(self, letter: str, value_text: str, unit_text: str) -> None:
         """在「变量」面板里添加或改写一个字母变量（一律小写）。"""
         normalized = normalize_variable_name(letter)
         if normalized is None:
             candidate = (letter or "").strip()
-            while normalized is None:
-                dialog = QInputDialog(self)
-                dialog.setInputMode(QInputDialog.TextInput)
-                dialog.setWindowTitle("变量名不合规")
-                shown = candidate or "（空）"
-                dialog.setLabelText(
-                    f"「{shown}」不是合规变量名。请改为一个英文字母，或取消添加。"
-                )
-                dialog.setTextValue(candidate)
-                line_edit = dialog.findChild(QLineEdit)
-                button_box = dialog.findChild(QDialogButtonBox)
-                if line_edit is not None:
-                    line_edit.setValidator(
-                        QRegularExpressionValidator(
-                            QRegularExpression("[A-Za-z]"), line_edit
-                        )
-                    )
-                    if button_box is not None:
-                        ok_button = button_box.button(QDialogButtonBox.Ok)
-                        if ok_button is not None:
-                            line_edit.textChanged.connect(
-                                lambda _text, edit=line_edit, button=ok_button:
-                                    button.setEnabled(edit.hasAcceptableInput())
-                            )
-                            ok_button.setEnabled(line_edit.hasAcceptableInput())
-                if dialog.exec() != QDialog.Accepted:
-                    return
-                candidate = dialog.textValue()
-                normalized = normalize_variable_name(candidate)
+            shown = candidate or "（空）"
+            normalized = self._request_variable_name(
+                candidate,
+                f"「{shown}」不是合规变量名。请改为一个英文字母，或取消添加。",
+            )
+            if normalized is None:
+                return
         letter = normalized
         if letter in get_library().constants():
             self.statusBar().showMessage(
@@ -1083,7 +1130,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("已重新加载数据。", 5000)
 
     def import_data(self, name: str, *, parent: QWidget | None = None) -> None:
-        """选择外部 JSON 导入；手机端也使用系统文件选择器，并异步处理取消。"""
+        """选择外部 JSON 导入（桌面端设置窗口使用）。"""
         filename = storage.FILES[name]
         start = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
         if not start:
@@ -1177,6 +1224,59 @@ class MainWindow(QMainWindow):
             self._fit_mobile_tables()
         self._refresh_assignments()
         self.statusBar().showMessage("已使用内置数据覆盖。", 5000)
+
+    def edit_mobile_json(self, name: str) -> None:
+        if name not in storage.FILES:
+            raise ValueError(f"不支持编辑的数据文件：{name}")
+        try:
+            content = storage.read_user_text(name)
+        except storage.DataError as exc:
+            QMessageBox.warning(self, "无法打开 JSON", str(exc))
+            return
+        self._editing_json_name = name
+        self.json_editor_page.set_document(storage.FILES[name], content)
+        self.mobile_stack.setCurrentIndex(2)
+        self.json_editor_page.editor.setFocus()
+
+    def save_mobile_json(self, content: str) -> None:
+        name = self._editing_json_name
+        if name not in storage.FILES:
+            raise RuntimeError("当前没有打开的 JSON 文件")
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError as exc:
+            self.json_editor_page.set_message(
+                f"JSON 格式错误（第 {exc.lineno} 行）：{exc.msg}", error=True
+            )
+            return
+        if not isinstance(data, dict):
+            self.json_editor_page.set_message("JSON 顶层必须是对象。", error=True)
+            return
+
+        try:
+            payloads = {
+                key: storage.read_user(key) for key in storage.FILES if key != name
+            }
+            payloads[name] = data
+            library = Library.from_dicts(
+                payloads["units"], payloads["variables"], payloads["formulas"]
+            )
+        except (LibraryError, storage.DataError) as exc:
+            self.json_editor_page.set_message(str(exc), error=True)
+            return
+
+        try:
+            storage.write_user(name, data)
+        except storage.DataError as exc:
+            self.json_editor_page.set_message(str(exc), error=True)
+            return
+
+        set_library(library)
+        self.formula_panel.reload()
+        self.unit_panel.reload()
+        self._fit_mobile_tables()
+        self._refresh_assignments()
+        self.json_editor_page.set_message(f"{storage.FILES[name]} 已保存。")
 
     # -- 帮助 -------------------------------------------------------------
     def show_help(self) -> None:

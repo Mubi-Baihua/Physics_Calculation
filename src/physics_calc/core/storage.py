@@ -127,6 +127,16 @@ def read_user(name: str) -> dict:
     return _read(user_dir() / FILES[name])
 
 
+def read_user_text(name: str) -> str:
+    """读取用户 JSON 原文，允许编辑器打开尚未通过 JSON 解析的文件。"""
+    ensure_user_files()
+    path = user_dir() / FILES[name]
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise DataError(f"读取失败：{path}（{exc}）") from exc
+
+
 def read_bundled(name: str) -> dict:
     return _read(bundled_dir() / FILES[name])
 

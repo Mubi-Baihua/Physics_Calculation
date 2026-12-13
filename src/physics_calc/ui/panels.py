@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QPushButton,
+    QPlainTextEdit,
     QRadioButton,
     QStackedWidget,
     QStyle,
@@ -1681,8 +1682,9 @@ class SettingsPage(QWidget):
     openDirRequested = Signal()
     reloadRequested = Signal()
     resetRequested = Signal()
-    #: 两端都没有「文件」菜单，三份 JSON 的导入统一放在设置页（参数是 JSON 的 key）
+    #: 桌面端外部 JSON 导入（参数是 JSON 的 key）
     importRequested = Signal(str)
+    editRequested = Signal(str)
 
     def __init__(
         self,
@@ -1690,12 +1692,14 @@ class SettingsPage(QWidget):
         *,
         show_open_dir: bool = True,
         show_import: bool = True,
+        show_json_editor: bool = False,
     ) -> None:
         super().__init__(parent)
         from .. import CREDITS, FEEDBACK_EMAIL, GITHUB_URL, PROJECT_URL, __version__
 
         self.setObjectName("SettingsPage")
         self._version = __version__
+        self._show_open_dir = show_open_dir
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -1718,7 +1722,8 @@ class SettingsPage(QWidget):
         version_row.setSpacing(10)
         self.version_label = QLabel(f"Physics Calculation 版本：{__version__}")
         self.version_label.setWordWrap(False)
-        self.version_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.version_label.setMinimumWidth(0)
+        self.version_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         version_row.addWidget(self.version_label, 1)
 
         self.auto_update = QCheckBox("自动更新")
@@ -1746,6 +1751,7 @@ class SettingsPage(QWidget):
         path = QLabel(str(storage.user_dir()))
         path.setObjectName("MonoPath")
         path.setWordWrap(True)
+        path.setText(path.text().replace("\\", "\\\u200b").replace("/", "/\u200b"))
         path.setToolTip("公式、单位、常量的 JSON 数据就放在这里")
         layout.addWidget(path)
 
@@ -1767,8 +1773,6 @@ class SettingsPage(QWidget):
         layout.addLayout(buttons_row)
 
         # -- 文件 ---------------------------------------------------------
-        # 电脑端和手机端都不再设「文件」菜单，三份 JSON 的导入统一放在这里，
-        # 两端设置页的内容因此完全一致。
         if show_import:
             layout.addWidget(self._divider())
             file_title = QLabel("文件")
@@ -1783,6 +1787,19 @@ class SettingsPage(QWidget):
                     lambda _checked=False, name=key: self.importRequested.emit(name)
                 )
                 layout.addWidget(button)
+        elif show_json_editor:
+            layout.addWidget(self._divider())
+            file_title = QLabel("编辑数据")
+            file_title.setObjectName("Section")
+            layout.addWidget(file_title)
+            for key in ("formulas", "units", "variables"):
+                filename = storage.FILES[key]
+                button = QPushButton(f"编辑 {filename}")
+                button.setObjectName("Small")
+                button.clicked.connect(
+                    lambda _checked=False, name=key: self.editRequested.emit(name)
+                )
+                layout.addWidget(button)
 
         if CREDITS:
             layout.addWidget(self._divider())
@@ -1795,9 +1812,10 @@ class SettingsPage(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802
         """窄屏上把版本文字缩短，避免「版本：1.0.0」被挤成两行。"""
         super().resizeEvent(event)
+        threshold = 460 if not self._show_open_dir else 400
         self.version_label.setText(
             f"Physics Calculation 版本：{self._version}"
-            if self.width() >= 400
+            if self.width() >= threshold
             else f"版本：{self._version}"
         )
 
@@ -1832,6 +1850,8 @@ class SettingsPage(QWidget):
             link = QLabel(value)
         link.setObjectName("Link")
         link.setWordWrap(True)
+        link.setMinimumWidth(0)
+        link.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         line.addWidget(link, 1)
         return row
 
@@ -1849,6 +1869,61 @@ class SettingsPage(QWidget):
         self.update_hint.setText(f"当前版本 {self._version} 已是最新（本版本未接入在线更新）。")
         self.update_hint.show()
         QTimer.singleShot(4000, self.update_hint.hide)
+
+
+class JsonEditorPage(QWidget):
+    backRequested = Signal()
+    saveRequested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("MobileJsonEditor")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 6, 8, 8)
+        layout.setSpacing(8)
+
+        header = QHBoxLayout()
+        self.back_button = QPushButton("‹ 返回")
+        self.back_button.setObjectName("Small")
+        self.back_button.clicked.connect(self.backRequested)
+        header.addWidget(self.back_button)
+        self.title = QLabel("编辑 JSON")
+        self.title.setObjectName("SectionTitle")
+        self.title.setAlignment(Qt.AlignCenter)
+        header.addWidget(self.title, 1)
+        layout.addLayout(header)
+
+        self.editor = QPlainTextEdit()
+        self.editor.setFont(mono_font(10))
+        self.editor.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.editor.setTabChangesFocus(False)
+        layout.addWidget(self.editor, 1)
+
+        footer = QHBoxLayout()
+        self.message = QLabel()
+        self.message.setWordWrap(True)
+        self.message.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Maximum)
+        footer.addWidget(self.message, 1)
+        self.save_button = QPushButton("保存")
+        self.save_button.setObjectName("Primary")
+        self.save_button.setMinimumHeight(44)
+        self.save_button.clicked.connect(
+            lambda: self.saveRequested.emit(self.editor.toPlainText())
+        )
+        footer.addWidget(self.save_button)
+        layout.addLayout(footer)
+
+    def set_document(self, filename: str, content: str) -> None:
+        self.title.setText(f"编辑 {filename}")
+        self.editor.setPlainText(content)
+        self.set_message("")
+
+    def set_message(self, text: str, *, error: bool = False) -> None:
+        self.message.setObjectName("Error" if error else "CopiedHint")
+        self.message.setText(text)
+        self.message.setVisible(bool(text))
+        _polish(self.message)
 
 
 class SettingsDialog(QDialog):
