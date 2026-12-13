@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QFont  # noqa: E402
+from PySide6.QtGui import QColor, QFont, QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QApplication,
     QDialogButtonBox,
@@ -24,15 +24,26 @@ from PySide6.QtWidgets import (  # noqa: E402
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidgetItem,
     QScrollArea,
+    QStyle,
+    QStyleOptionViewItem,
     QTableWidgetItem,
     QTreeWidgetItem,
     QWidget,
 )
 from physics_calc.core import storage  # noqa: E402
+from physics_calc.core.command import parse_command, run_command  # noqa: E402
 from physics_calc.core.library import get_library, set_library  # noqa: E402
 from physics_calc.ui.main_window import MainWindow, normalize_variable_name  # noqa: E402
-from physics_calc.ui.panels import InputPanel, ResultsPanel, SettingsPage  # noqa: E402
+from physics_calc.ui import theme  # noqa: E402
+from physics_calc.ui.panels import (  # noqa: E402
+    HistoryEntry,
+    HistoryPanel,
+    InputPanel,
+    ResultsPanel,
+    SettingsPage,
+)
 from physics_calc.ui.theme import apply_theme, dark_from_scheme  # noqa: E402
 
 
@@ -358,6 +369,69 @@ class UiHelperTests(unittest.TestCase):
         self.assertIn("x", window.assigned)
         self.assertNotIn("xy", window.assigned)
         window.close()
+
+    def test_history_is_saved_and_restored(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {storage.ENV_OVERRIDE: directory}):
+                panel = HistoryPanel()
+                text = "U=6V,R=4Ω"
+                outcome = run_command(parse_command(text))
+                panel.add(text, outcome.summary(), outcome=outcome)
+                history_file = Path(directory) / storage.HISTORY_FILE
+                self.assertTrue(history_file.exists(), "历史应写入用户目录")
+
+                restored = HistoryPanel()
+                self.assertEqual([entry.text for entry in restored.entries], [text])
+                self.assertEqual(restored.list.count(), 1)
+                snapshot = restored.entries[0].outcome
+                self.assertIsNotNone(snapshot, "结果快照也应一并恢复")
+                self.assertEqual(
+                    [row.decimal for row in snapshot.rows],
+                    [row.decimal for row in outcome.rows],
+                )
+                self.assertEqual(restored.entries[0].summary, outcome.summary())
+
+                restored.clear()
+                reopened = HistoryPanel()
+                self.assertEqual(reopened.entries, [], "清空后重启不应再出现旧历史")
+
+    def test_history_card_follows_dark_theme(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {storage.ENV_OVERRIDE: directory}):
+                panel = HistoryPanel()
+                item = QListWidgetItem()
+                item.setData(Qt.UserRole, HistoryEntry("123a", "未推出新的物理量", stamp="18:45"))
+                panel.list.addItem(item)
+                panel.list.setCurrentItem(item)
+                delegate = panel.list.itemDelegate()
+
+                def render() -> QImage:
+                    image = QImage(200, 54, QImage.Format_ARGB32)
+                    image.fill(Qt.transparent)
+                    painter = QPainter(image)
+                    option = QStyleOptionViewItem()
+                    option.rect = QRect(0, 0, 200, 54)
+                    option.state |= QStyle.State_Selected
+                    delegate.paint(painter, option, panel.list.model().index(0, 0))
+                    painter.end()
+                    return image
+
+                try:
+                    apply_theme(self.app, True)
+                    self.assertEqual(theme.color("ACCENT_SOFT"), "#1E3A52")
+                    self.assertLess(
+                        QColor(render().pixel(20, 20)).lightness(),
+                        100,
+                        "深色模式下选中的历史卡片应为深色",
+                    )
+                finally:
+                    apply_theme(self.app, False)
+                self.assertEqual(theme.color("ACCENT_SOFT"), "#E5F0FA")
+                self.assertGreater(
+                    QColor(render().pixel(20, 20)).lightness(),
+                    200,
+                    "切回浅色后卡片应恢复浅蓝",
+                )
 
 
 if __name__ == "__main__":

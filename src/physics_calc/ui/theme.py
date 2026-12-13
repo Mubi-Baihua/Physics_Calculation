@@ -583,6 +583,27 @@ def _build_dark_qss() -> str:
 
 DARK_QSS = _build_dark_qss()
 
+# -- 自绘控件用的当前颜色 ---------------------------------------------------
+# 上面的深色版只替换 QSS 字符串；历史卡片这类自绘代码读的是 Python 常量，
+# 不跟着换主题。把用到的令牌单独列一份，由 apply_theme 一并切换。
+_CUSTOM_COLORS = {
+    key: globals()[key]
+    for key in (
+        "TEXT", "MUTED", "ACCENT", "ACCENT_SOFT", "WARN", "WARN_SOFT",
+        "HOVER", "SURFACE", "BORDER", "BORDER_SOFT",
+    )
+}
+_DARK_COLORS = {
+    key: "#242424" if value == "#FFFFFF" else _DARK_QSS_REPLACEMENTS.get(value, value)
+    for key, value in _CUSTOM_COLORS.items()
+}
+_CURRENT_COLORS = _CUSTOM_COLORS
+
+
+def color(name: str) -> str:
+    """当前主题下的自绘颜色令牌；名字写错时退回浅色常量。"""
+    return _CURRENT_COLORS.get(name, globals().get(name, ""))
+
 
 def stylesheet(dark: bool = False) -> str:
     """按深浅色返回整套样式表。"""
@@ -625,7 +646,9 @@ def dark_from_scheme(scheme) -> bool:
 
 
 def apply_theme(app: QApplication, dark: bool) -> bool:
-    """一次换掉调色板和样式表；尺寸规则不变，只换颜色。"""
+    """一次换掉调色板、样式表和自绘颜色；尺寸规则不变，只换颜色。"""
+    global _CURRENT_COLORS
+    _CURRENT_COLORS = _DARK_COLORS if dark else _CUSTOM_COLORS
     app.setPalette(palette(dark))
     app.setStyleSheet(stylesheet(dark))
     return dark

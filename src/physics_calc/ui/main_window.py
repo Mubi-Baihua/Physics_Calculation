@@ -145,6 +145,8 @@ class MainWindow(QMainWindow):
         self.mobile = is_mobile_platform() if mobile is None else mobile
 
         self._create_panels()
+        # 历史面板已从本地恢复，方向键翻看旧输入也要立即可用
+        self.input_panel.set_history(self.history_panel.items)
         if not self.mobile:
             self._create_docks()
         self._create_menus()

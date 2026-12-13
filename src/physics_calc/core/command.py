@@ -35,7 +35,14 @@ from .library import (
     to_si,
     var_name,
 )
-from .inequality import find_operator, solve_inequality_nodes
+from .inequality import (
+    Interval,
+    describe_intervals,
+    find_operator,
+    intersect_intervals,
+    solve_inequality_intervals,
+    solve_inequality_nodes,
+)
 from .numbers import format_decimal, fraction_text, parse_number
 from .solver import possible_next, solve_chain
 
@@ -556,6 +563,23 @@ def _parse_clause(
             command.labels.append(f"{clause} = {format_decimal(env[clause])}（赋值）")
         else:
             unit = (units or {}).get(clause, "")
+            if unit in library.units:
+                # 单独输入一个已赋值的字母，等价于把它的「数值 + 单位」敲进去：
+                # a=3A 时输入 a 就当作输入 3A，识别成物理量 I=3A 参与公式推导，
+                # 不再需要一个没有物理符号的「结果 3 A」，也无需改写成 a a。
+                value = from_si(_as_fraction(env[clause]), unit)
+                token = f"{format_decimal(value)}{unit}"
+                dimension = library.units[unit].dimension
+                candidates = [
+                    symbol
+                    for symbol, variable in library.variables.items()
+                    if variable.dimension == dimension
+                ]
+                if candidates:
+                    command.pending.append(
+                        Pending(index, token, value, unit, dimension, candidates)
+                    )
+                    return True
             item = _term_with_unit(clause, env, units)
             if item is not None:
                 value_si, unit, _dim = item
@@ -1010,74 +1034,92 @@ def _solve_linear(
 def _run_inequality(command: Command, assigned: dict[str, Fraction]) -> Outcome:
     env: dict[str, Fraction] = dict(assigned)
     env.update(command.known)
-    if len(command.inequalities) > 1:
-        return Outcome(
-            kind="inequality",
-            command=command,
-            error="一次仅支持求解一个不等式，请分开输入。",
-        )
-    text = command.inequalities[0]
-    parsed = find_operator(text)
-    if parsed is None:
-        return Outcome(kind="inequality", command=command, error=f"看不懂「{text}」")
-    left, operator, right = parsed
+    sets: list[list[Interval]] = []
+    summaries: list[str] = []
+    sources: list[str] = []
+    targets: list[str] = []
 
-    symbols: list[str] = []
-    try:
-        left_node = parse_expression(left)
-        right_node = parse_expression(right)
-    except SolveError as exc:
-        return Outcome(kind="inequality", command=command, error=str(exc))
-    left_node, right_node = _apply_units(left_node, right_node, left, right, env)
-    for node in (left_node, right_node):
-        for symbol in variables(node):
-            if symbol not in symbols:
-                symbols.append(symbol)
+    # 先用分号把每个不等式单独解出来，最后再取所有解集的公共部分
+    for text in command.inequalities:
+        parsed = find_operator(text)
+        if parsed is None:
+            return Outcome(kind="inequality", command=command, error=f"看不懂「{text}」")
+        left, operator, right = parsed
 
-    unknown = [symbol for symbol in symbols if symbol not in env]
-    if not unknown:
+        symbols: list[str] = []
         try:
-            left_value = _as_fraction(evaluate(left_node, env))
-            right_value = _as_fraction(evaluate(right_node, env))
+            left_node = parse_expression(left)
+            right_node = parse_expression(right)
         except SolveError as exc:
             return Outcome(kind="inequality", command=command, error=str(exc))
-        holds = _compare_values(left_value, operator, right_value)
+        left_node, right_node = _apply_units(left_node, right_node, left, right, env)
+        for node in (left_node, right_node):
+            for symbol in variables(node):
+                if symbol not in symbols:
+                    symbols.append(symbol)
+
+        shown = f"{node_text(left_node)} {operator} {node_text(right_node)}"
+        sources.append(shown)
+        unknown = [symbol for symbol in symbols if symbol not in env]
+        if not unknown:
+            try:
+                left_value = _as_fraction(evaluate(left_node, env))
+                right_value = _as_fraction(evaluate(right_node, env))
+            except SolveError as exc:
+                return Outcome(kind="inequality", command=command, error=str(exc))
+            holds = _compare_values(left_value, operator, right_value)
+            summaries.append(
+                f"{text}：左边 = {format_decimal(left_value)}，右边 = {format_decimal(right_value)}"
+                + ("，成立" if holds else "，不成立")
+            )
+            # 不含未知量的不等式：成立相当于全集，不成立相当于空集，照常参与求交
+            sets.append([Interval(None, None)] if holds else [])
+            continue
+        if len(unknown) > 1:
+            names = "、".join(f"{var_name(s)}（{s}）" for s in unknown)
+            return Outcome(
+                kind="inequality", command=command, error=f"不等式里有多个未知量：{names}"
+            )
+        target = unknown[0]
+        targets.append(target)
+        try:
+            intervals = solve_inequality_intervals(left_node, right_node, operator, target, env)
+        except SolveError as exc:
+            return Outcome(kind="inequality", command=command, error=str(exc))
+        sets.append(intervals)
+        summaries.append(f"{shown} 的解集：{describe_intervals(intervals, target)}")
+
+    if not targets:
+        # 全是常量判断，沿用旧行为：只给一句说明，不出解集行
+        return Outcome(kind="inequality", command=command, notes=summaries)
+    if len(set(targets)) > 1:
+        names = "、".join(dict.fromkeys(targets))
         return Outcome(
             kind="inequality",
             command=command,
-            notes=[
-                f"{text}：左边 = {format_decimal(left_value)}，右边 = {format_decimal(right_value)}"
-                + ("，成立" if holds else "，不成立")
-            ],
-        )
-    if len(unknown) > 1:
-        names = "、".join(f"{var_name(s)}（{s}）" for s in unknown)
-        return Outcome(
-            kind="inequality", command=command, error=f"不等式里有多个未知量：{names}"
+            error=f"联立的不等式必须针对同一个未知量：{names}",
         )
 
-    target = unknown[0]
-    try:
-        answer = solve_inequality_nodes(left_node, right_node, operator, target, env)
-    except SolveError as exc:
-        return Outcome(kind="inequality", command=command, error=str(exc))
-
-    shown = f"{node_text(left_node)} {operator} {node_text(right_node)}"
+    target = targets[0]
+    combined = intersect_intervals(sets)
+    answer = describe_intervals(combined, target)
     row = ResultRow(
         symbol=target,
         name="解集",
         value=Fraction(0),
-        source=shown,
-        detail=f"{shown} 的解集：{answer}",
+        source="；".join(sources),
+        detail=(
+            f"{sources[0]} 的解集：{answer}"
+            if len(sets) == 1
+            else f"公共解集：{answer}"
+        ),
         text=answer,
         is_target=True,
     )
-    return Outcome(
-        kind="inequality",
-        command=command,
-        rows=[row],
-        notes=[f"{shown} 的解集：{answer}"],
-    )
+    notes = list(summaries)
+    if len(sets) > 1:
+        notes.append(f"公共解集：{answer}")
+    return Outcome(kind="inequality", command=command, rows=[row], notes=notes)
 
 
 def _apply_units(lhs, rhs, left_text: str, right_text: str, env) -> tuple:

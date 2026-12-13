@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 from ..core import storage
 from ..core.command import (
     Assignment,
+    Command,
     Outcome,
     ResultRow,
     parse_command,
@@ -472,7 +473,8 @@ class ResultsPanel(QWidget):
 
         self.warnings = QLabel()
         self.warnings.setObjectName("Error")
-        self.warnings.setStyleSheet(f"color: {theme.WARN}; font-weight: 700;")
+        # 颜色交给 QLabel#Error 的 QSS，深色模式会自动换成亮红；这里只加粗
+        self.warnings.setStyleSheet("font-weight: 700;")
         self.warnings.setWordWrap(True)
         self.warnings.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         self.warnings.setMaximumHeight(66)
@@ -721,12 +723,128 @@ class ResultsPanel(QWidget):
 # ---------------------------------------------------------------------------
 # 历史记录
 # ---------------------------------------------------------------------------
+def _fraction_to_json(value: Fraction | None):
+    return None if value is None else str(value)
+
+
+def _fraction_from_json(value) -> Fraction | None:
+    if value is None:
+        return None
+    try:
+        return Fraction(str(value))
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def _row_to_json(row: ResultRow) -> dict:
+    return {
+        "symbol": row.symbol,
+        "name": row.name,
+        "value": str(row.value),
+        "unit": row.unit,
+        "dimension": row.dimension,
+        "source": row.source,
+        "detail": row.detail,
+        "exact": row.exact,
+        "is_known": row.is_known,
+        "is_target": row.is_target,
+        "value_si": _fraction_to_json(row.value_si),
+        "text": row.text,
+        "exact_text": row.exact_text,
+    }
+
+
+def _row_from_json(data: dict) -> ResultRow | None:
+    if not isinstance(data, dict):
+        return None
+    value = _fraction_from_json(data.get("value"))
+    if value is None:
+        return None
+
+    def text(key: str) -> str:
+        item = data.get(key)
+        return str(item) if item is not None else ""
+
+    return ResultRow(
+        symbol=text("symbol"),
+        name=text("name"),
+        value=value,
+        unit=text("unit"),
+        dimension=text("dimension"),
+        source=text("source"),
+        detail=text("detail"),
+        exact=bool(data.get("exact", True)),
+        is_known=bool(data.get("is_known", False)),
+        is_target=bool(data.get("is_target", False)),
+        value_si=_fraction_from_json(data.get("value_si")),
+        text=text("text"),
+        exact_text=text("exact_text"),
+    )
+
+
+def _outcome_to_json(outcome: Outcome | None):
+    if outcome is None:
+        return None
+    return {
+        "kind": outcome.kind,
+        "rows": [_row_to_json(row) for row in outcome.rows],
+        "notes": list(outcome.notes),
+        "warnings": list(outcome.warnings),
+        "error": outcome.error,
+        "env": {key: str(value) for key, value in outcome.env.items()},
+        "choices": {
+            key: [[equation, pretty, str(value)] for equation, pretty, value in options]
+            for key, options in outcome.choices.items()
+        },
+        "picks": dict(outcome.picks),
+    }
+
+
+def _outcome_from_json(data, text: str) -> Outcome | None:
+    if not isinstance(data, dict):
+        return None
+    rows = []
+    for item in data.get("rows") or []:
+        row = _row_from_json(item)
+        if row is not None:
+            rows.append(row)
+    env: dict[str, Fraction] = {}
+    for key, raw in (data.get("env") or {}).items():
+        value = _fraction_from_json(raw)
+        if value is not None:
+            env[str(key)] = value
+    choices: dict[str, list[tuple[str, str, Fraction]]] = {}
+    for key, options in (data.get("choices") or {}).items():
+        parsed: list[tuple[str, str, Fraction]] = []
+        for item in options or []:
+            if not isinstance(item, (list, tuple)) or len(item) < 3:
+                continue
+            value = _fraction_from_json(item[2])
+            if value is not None:
+                parsed.append((str(item[0]), str(item[1]), value))
+        if parsed:
+            choices[str(key)] = parsed
+    error = data.get("error")
+    return Outcome(
+        kind=str(data.get("kind") or "calc"),
+        command=Command(raw=text),
+        rows=rows,
+        notes=[str(item) for item in (data.get("notes") or [])],
+        warnings=[str(item) for item in (data.get("warnings") or [])],
+        error=str(error) if error else None,
+        env=env,
+        choices=choices,
+        picks={str(key): str(value) for key, value in (data.get("picks") or {}).items()},
+    )
+
+
 @dataclass
 class HistoryEntry:
     """一条历史：原始输入、结果摘要、时间，以及当时算出来的结果快照。
 
     快照留着点击时「同步显示」用：不用重算，看到的就是当初那一次的结果，
-    即使用户后来改过常量或变量也不会对不上。
+    即使用户后来改过常量或变量也不会对不上。快照同时写入本地 history.json，
+    下次启动时原样恢复。
     """
 
     text: str
@@ -734,6 +852,30 @@ class HistoryEntry:
     ok: bool = True
     stamp: str = ""
     outcome: Outcome | None = None
+
+    def to_json(self) -> dict:
+        return {
+            "text": self.text,
+            "summary": self.summary,
+            "ok": self.ok,
+            "stamp": self.stamp,
+            "outcome": _outcome_to_json(self.outcome),
+        }
+
+    @classmethod
+    def from_json(cls, data: dict) -> "HistoryEntry | None":
+        if not isinstance(data, dict):
+            return None
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        return cls(
+            text=text,
+            summary=str(data.get("summary") or ""),
+            ok=bool(data.get("ok", True)),
+            stamp=str(data.get("stamp") or ""),
+            outcome=_outcome_from_json(data.get("outcome"), text),
+        )
 
 
 class HistoryDelegate(QStyledItemDelegate):
@@ -766,14 +908,15 @@ class HistoryDelegate(QStyledItemDelegate):
         hovered = bool(option.state & QStyle.State_MouseOver)
         rect = QRectF(option.rect.adjusted(3, 2, -3, -3))
 
+        # 用当前主题的颜色，别用写死的浅色常量，否则深色模式下卡片还是白底
         if selected:
-            fill, border = QColor(theme.ACCENT_SOFT), QColor(theme.ACCENT)
+            fill, border = QColor(theme.color("ACCENT_SOFT")), QColor(theme.color("ACCENT"))
         elif not entry.ok:
-            fill, border = QColor(theme.WARN_SOFT), QColor(theme.WARN)
+            fill, border = QColor(theme.color("WARN_SOFT")), QColor(theme.color("WARN"))
         elif hovered:
-            fill, border = QColor(theme.HOVER), QColor(theme.BORDER)
+            fill, border = QColor(theme.color("HOVER")), QColor(theme.color("BORDER"))
         else:
-            fill, border = QColor(theme.SURFACE), QColor(theme.BORDER_SOFT)
+            fill, border = QColor(theme.color("SURFACE")), QColor(theme.color("BORDER_SOFT"))
 
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -791,7 +934,7 @@ class HistoryDelegate(QStyledItemDelegate):
             stamp_metrics = QFontMetricsF(self.time_font)
             stamp_width = stamp_metrics.horizontalAdvance(entry.stamp)
             painter.setFont(self.time_font)
-            painter.setPen(QColor(theme.MUTED))
+            painter.setPen(QColor(theme.color("MUTED")))
             painter.drawText(
                 QRectF(right - stamp_width - 2, top, stamp_width + 2, stamp_metrics.height()),
                 Qt.AlignRight | Qt.AlignVCenter,
@@ -802,7 +945,7 @@ class HistoryDelegate(QStyledItemDelegate):
         text_metrics = QFontMetricsF(self.text_font)
         width = max(24.0, right - left - (stamp_width + 10 if stamp_width else 0.0))
         painter.setFont(self.text_font)
-        painter.setPen(QColor(theme.TEXT))
+        painter.setPen(QColor(theme.color("TEXT")))
         painter.drawText(
             QRectF(left, top, width, text_metrics.height()),
             Qt.AlignLeft | Qt.AlignVCenter,
@@ -813,7 +956,7 @@ class HistoryDelegate(QStyledItemDelegate):
         summary_metrics = QFontMetricsF(self.summary_font)
         width = max(24.0, right - left)
         painter.setFont(self.summary_font)
-        painter.setPen(QColor(theme.WARN if not entry.ok else theme.MUTED))
+        painter.setPen(QColor(theme.color("WARN" if not entry.ok else "MUTED")))
         painter.drawText(
             QRectF(
                 left,
@@ -887,9 +1030,34 @@ class HistoryPanel(QWidget):
         row.addWidget(self.clear_button)
         layout.addLayout(row)
 
+        self._load()
         self._refresh_state()
 
     # -- 数据 -------------------------------------------------------------
+    @staticmethod
+    def _make_item(entry: HistoryEntry) -> QListWidgetItem:
+        item = QListWidgetItem()
+        item.setData(Qt.UserRole, entry)
+        item.setToolTip(f"{entry.text}\n{entry.summary}".strip())
+        return item
+
+    def _load(self) -> None:
+        """从用户目录恢复上次的历史；坏数据逐条跳过，不影响其余记录。"""
+        for data in storage.load_history():
+            entry = HistoryEntry.from_json(data)
+            if entry is None:
+                continue
+            self.items.append(entry.text)
+            self.entries.append(entry)
+            self.list.addItem(self._make_item(entry))
+        while len(self.entries) > self.LIMIT:
+            self.items.pop()
+            self.entries.pop()
+            self.list.takeItem(self.list.count() - 1)
+
+    def _save(self) -> None:
+        storage.save_history([entry.to_json() for entry in self.entries])
+
     def add(
         self,
         text: str,
@@ -917,9 +1085,7 @@ class HistoryPanel(QWidget):
         )
         self.items.insert(0, text)
         self.entries.insert(0, entry)
-        item = QListWidgetItem()
-        item.setData(Qt.UserRole, entry)
-        item.setToolTip(f"{text}\n{summary}".strip())
+        item = self._make_item(entry)
         self.list.insertItem(0, item)
 
         while self.list.count() > self.LIMIT:
@@ -928,12 +1094,14 @@ class HistoryPanel(QWidget):
             self.entries.pop()
         # 新记录对应「计算」面板里刚显示的结果，选中它，高亮不会停在相邻的旧卡片上
         self.list.setCurrentItem(item)
+        self._save()
         self._refresh_state()
 
     def clear(self) -> None:
         self.items.clear()
         self.entries.clear()
         self.list.clear()
+        self._save()
         self._refresh_state()
 
     def _refresh_state(self) -> None:
@@ -949,6 +1117,7 @@ class HistoryPanel(QWidget):
         self.list.takeItem(index)
         self.items.pop(index)
         self.entries.pop(index)
+        self._save()
         self._refresh_state()
 
     # -- 交互 -------------------------------------------------------------

@@ -187,6 +187,27 @@ def test_command() -> None:
     scaled = run_command(parse_command("x*2", {"x": F(1, 10)}, None, {"x": "mA"}))
     check(scaled.rows[0].value == F(200) and scaled.rows[0].unit == "mA", "x*2 沿用单位")
 
+    # 单独输入已赋值的字母，等价于把「数值 + 单位」敲进去（a=3A 时输入 a 就是输入 3A），
+    # 应识别成已知量参与公式推导，而不是一个没有物理量符号的算式结果
+    a_env = {"a": F(3)}
+    a_units = {"a": "A"}
+    bare = run_command(parse_command("a", a_env, None, a_units), a_env)
+    check(bare.error is None, "单独输入已赋值的 a 不报错")
+    check(
+        any(row.symbol == "I" and row.value == F(3) and row.unit == "A" for row in bare.rows),
+        "输入 a 等价于输入 3A，识别为 I=3A",
+    )
+    chained = run_command(parse_command("a,R=4Ω,=U", a_env, None, a_units), a_env)
+    check(
+        any(row.symbol == "U" and row.value == F(12) for row in chained.rows),
+        "已赋值的 a 参与公式推导：I=3A、R=4Ω 得 U=12V",
+    )
+    scaled_a = run_command(parse_command("2a", a_env, None, a_units), a_env)
+    check(
+        any(row.value == F(6) and row.unit == "A" for row in scaled_a.rows),
+        "带系数时仍按乘法处理：2a = 6A",
+    )
+
     # 只写数值和单位时，按同行的已知量收窄候选
     narrowed = parse_command("2m,n=3")
     check(narrowed.ambiguities, "2m,n=3 仍有多个可能")
@@ -234,6 +255,22 @@ def test_inequality() -> None:
 
     known = run_command(parse_command("U>6V,U=4V"))
     check(known.error is None and not known.rows, "不等式两边都已知时只判断真假")
+
+    # 多个不等式联立：先各自求解，再取解集的公共部分
+    check(solve("x>2;x<5") == "2 < x < 5", "联立取交集")
+    check(solve("x>2;x<5;x>3") == "3 < x < 5", "三个不等式联立")
+    check(solve("2x+3>7;x<10") == "2 < x < 10", "一次不等式联立前先求解")
+    check(solve("x^2-5x+6>0;x<4") == "x < 2 或 3 < x < 4", "二次与一次不等式联立")
+    check(solve("x>2;x<1") == "无解", "交集为空时给无解")
+    check(solve("x>=2;x<=2") == "x = 2", "单点交集")
+    check(solve("x>=2;x<2") == "无解", "一端开区间时不产生空单点")
+    check(solve("2<3;x>1") == "x > 1", "恒成立的常量不等式视作全集")
+    check(solve("2>3;x>1") == "无解", "不成立的常量不等式视作空集")
+    mixed_unknown = run_command(parse_command("x>2;y<5"))
+    check(
+        mixed_unknown.error is not None and "同一个未知量" in mixed_unknown.error,
+        "联立的不等式必须同未知量",
+    )
 
 
 def test_functions() -> None:
