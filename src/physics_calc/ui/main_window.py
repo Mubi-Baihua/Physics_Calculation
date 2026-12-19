@@ -342,6 +342,8 @@ class MainWindow(QMainWindow):
         host_layout.addWidget(self.mobile_stack, 1)
         self.keyboard_spacer = QWidget()
         self.keyboard_spacer.setObjectName("KeyboardSpacer")
+        # 纯 QWidget 默认不画样式表背景，开启后 KeyboardSpacer 的白底才会显示
+        self.keyboard_spacer.setAttribute(Qt.WA_StyledBackground, True)
         self.keyboard_spacer.setFixedHeight(0)
         host_layout.addWidget(self.keyboard_spacer, 0)
         self.setCentralWidget(keyboard_host)

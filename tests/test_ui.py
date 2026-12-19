@@ -98,6 +98,34 @@ class UiHelperTests(unittest.TestCase):
             0,
         )
 
+    def test_mobile_keyboard_spacer_background(self) -> None:
+        window = MainWindow(mobile=True)
+        try:
+            spacer = window.keyboard_spacer
+            self.assertTrue(spacer.testAttribute(Qt.WA_StyledBackground))
+
+            def center_color() -> QColor:
+                spacer.setFixedHeight(40)
+                image = QImage(120, 40, QImage.Format_ARGB32)
+                image.fill(Qt.transparent)
+                spacer.render(image, QPoint(0, 0))
+                return QColor(image.pixel(60, 20))
+
+            try:
+                apply_theme(self.app, True)
+                dark = center_color()
+                self.assertLess(dark.lightness(), 100, "深色模式占位条应为深色")
+            finally:
+                apply_theme(self.app, False)
+            light = center_color()
+            self.assertEqual(
+                (light.red(), light.green(), light.blue()),
+                (255, 255, 255),
+                "浅色模式键盘占位条应为白色",
+            )
+        finally:
+            window.close()
+
     def test_system_theme_scheme_and_override(self) -> None:
         with patch.dict(os.environ, {"PHYSICS_CALC_THEME": ""}):
             self.assertTrue(dark_from_scheme(Qt.ColorScheme.Dark))

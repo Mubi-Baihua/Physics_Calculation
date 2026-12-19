@@ -372,6 +372,11 @@ QTabWidget#MobileTabs QTabBar::tab:selected {{
     border-top: 2px solid {ACCENT};
 }}
 
+/* 手机键盘弹起时顶上来的占位条：用页面白底，别露出窗口灰底 */
+QWidget#KeyboardSpacer {{
+    background: {SURFACE};
+}}
+
 /* -- 菜单 / 状态栏 ----------------------------------------------------- */
 QMenuBar {{
     background: transparent;
