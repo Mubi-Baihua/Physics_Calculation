@@ -210,9 +210,9 @@ jobs:
   # Android 部署链路（pyside6-android-deploy + buildozer）。这里只需要：
   #   * Python 跑 flet CLI；
   #   * JDK 17 + Android SDK（runner 自带，缺的组件用 sdkmanager 补齐）；
-  #   * 把仓库里固定的 debug keystore 放到 ~/.android/debug.keystore ——
-  #     Flet 模板的 release 构建默认用 debug 签名，AGP 在 keystore 缺失时会随机
-  #     生成一把，导致每次签名不同、无法覆盖安装。
+  #   * 把仓库里固定的 debug keystore 放到 ~/.android/debug.keystore，并在
+  #     flet build apk 时用 --android-signing-key-store 显式指定它 ——
+  #     不依赖 AGP 默认 debug 签名位置/自动生成（否则可能签成另一把随机 key）。
   # flet-cli 会自己安装与版本匹配的 Flutter SDK（缓存在 ~/flutter）。
   # ==========================================================================
   android:
@@ -290,9 +290,8 @@ jobs:
           restore-keys: |
             flet-android-${{ runner.os }}-flet${{ inputs.flet_version }}-
 
-      # Flet 的 release APK 在未配置签名时使用 debug 签名（AGP 优先读
-      # ~/.android/debug.keystore）。先放上仓库固定的那把（storepass / keypass
-      # 都是 android，别名 androiddebugkey），保证每次产物签名一致、能覆盖安装。
+      # 仓库固定的 debug keystore（storepass / keypass 都是 android，别名
+      # androiddebugkey）；flet build 时显式传给 Gradle，保证签名固定。
       - name: 还原固定签名
         run: |
           set -euo pipefail
@@ -316,6 +315,8 @@ jobs:
           # --arch arm64-v8a：只打 64 位 ARM（与旧包一致）；
           # --bundle-id 决定 applicationId，--artifact / --product 决定产物名与桌面显示名；
           # -o release_android：产物直接输出到 release_android/。
+          # 显式指定固定 keystore（而不是依赖 AGP 默认 debug 签名配置），
+          # 密码与别名见上面「还原固定签名」；对应生成 signingConfigs.release。
           flet build apk \
             --project PhysicsCalculation \
             --artifact PhysicsCalculation \
@@ -325,6 +326,10 @@ jobs:
             --build-number "${GITHUB_RUN_NUMBER}" \
             --arch arm64-v8a \
             --python-version "$ANDROID_APP_PYTHON" \
+            --android-signing-key-store "$HOME/.android/debug.keystore" \
+            --android-signing-key-store-password android \
+            --android-signing-key-password android \
+            --android-signing-key-alias androiddebugkey \
             --log-format github \
             --yes \
             -v \
@@ -347,13 +352,17 @@ jobs:
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -z "$APKSIGNER" ]; then echo "::error::找不到 apksigner"; exit 1; fi
-          "$APKSIGNER" verify --verbose "$final" | head -n 12
+          "$APKSIGNER" verify --verbose "$final" | sed -n '1,12p'
 
-          # 签名必须与仓库固定 key 一致，否则下次无法覆盖安装
-          actual="$("$APKSIGNER" verify --print-certs "$final" | grep -i 'SHA-256 digest' | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'a-f' 'A-F')"
-          expected="$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep -i 'SHA256:' | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'a-f' 'A-F')"
-          echo "APK 证书 SHA-256：$actual"
-          echo "固定 key SHA-256：$expected"
+          # 签名必须与仓库固定 key 一致，否则下次无法覆盖安装。
+          # 用 || true 保留诊断信息，避免 grep/awk 无匹配时被 pipefail 提前打断。
+          CERT_OUT="$("$APKSIGNER" verify --print-certs "$final" 2>&1 || true)"
+          echo "$CERT_OUT" | sed -n '1,8p'
+          actual="$(printf '%s\n' "$CERT_OUT" | grep -i 'SHA-256 digest' | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'a-f' 'A-F' || true)"
+          KS_OUT="$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey 2>&1 || true)"
+          expected="$(printf '%s\n' "$KS_OUT" | grep -i 'SHA256:' | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'a-f' 'A-F' || true)"
+          echo "APK 证书 SHA-256：${actual:-（未解析到）}"
+          echo "固定 key SHA-256：${expected:-（未解析到）}"
           if [ -z "$actual" ] || [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
             echo "::error::APK 签名与仓库固定 key 不一致"
             exit 1

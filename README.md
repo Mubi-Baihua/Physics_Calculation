@@ -251,7 +251,7 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 
 - Windows：Nuitka 打出 `main.dist`，再由 Inno Setup 编译成安装包（脚本在 `.github/inno/PhysicsCalculation.iss`）。打包时用 `--nofollow-import-to=physics_calc.mobile` 排除手机端模块，安装包不需要 Flet。
 - Android：**Flet** 的 `flet build apk`（Flutter + serious_python）。Flet CLI 会自动安装与之匹配的 Flutter SDK 并缓存到 `~/flutter`，APK 内由 serious_python 自带 Python 3.14 运行时；应用入口为 `src/mobile_main.py`，图标取自 `src/assets/icon.png`。产物是 `arm64-v8a` 单架构包，applicationId 与原包一致（`org.physicsCalculation.physicsCalculation`），可直接覆盖安装旧版。
-- **固定签名**：Flet 模板的 release 构建默认使用 debug 签名，AGP 从 `~/.android/debug.keystore` 读取。工作流在编译前用仓库自带的 `packaging/debug_keystore.b64` 还原这份 keystore（storepass / keypass 均为 `android`，别名 `androiddebugkey`），**不需要配置任何 GitHub Secret**；编译后再用 `apksigner` 校验产物证书 SHA-256 与固定 key 一致，每次构建都是同一把钥匙（SHA1 `D9:05:B3:89:E7:E3:1B:37:03:4F:C8:F5:DC:18:88:D8:FB:FE:9B:8D`）。只在手机上还装着更早的「随机签名」旧包时需要先卸载一次：`adb uninstall org.physicsCalculation.physicsCalculation`。
+- **固定签名**：工作流在编译前用仓库自带的 `packaging/debug_keystore.b64` 还原到 `~/.android/debug.keystore`（storepass / keypass 均为 `android`，别名 `androiddebugkey`），再通过 `flet build apk --android-signing-key-store ... --android-signing-key-store-password android --android-signing-key-password android --android-signing-key-alias androiddebugkey` 显式写入 release 签名配置，**不依赖 AGP 默认 debug 签名位置，也不需要配置任何 GitHub Secret**；编译后再用 `apksigner` 校验产物证书与固定 key 一致：SHA-256 `0D:18:3F:F2:57:D5:E0:D1:37:0B:5D:B6:FA:AE:07:A6:38:C5:A6:02:F7:51:09:1F:C8:8F:F4:0A:FF:18:68:7E`（SHA1 `D9:05:B3:89:E7:E3:1B:37:03:4F:C8:F5:DC:18:88:D8:FB:FE:9B:8D`）。只在手机上还装着更早的「随机签名」旧包时需要先卸载一次：`adb uninstall org.physicsCalculation.physicsCalculation`。
 
 本地手工打 Windows 包（可选）：
 
@@ -274,6 +274,9 @@ base64 -d packaging/debug_keystore.b64 > ~/.android/debug.keystore && chmod 600 
 flet build apk --project PhysicsCalculation --artifact PhysicsCalculation \
   --product "Physics Calculation" --bundle-id org.physicsCalculation.physicsCalculation \
   --build-version 1.0.0 --build-number 1 --arch arm64-v8a --python-version 3.14 \
+  --android-signing-key-store ~/.android/debug.keystore \
+  --android-signing-key-store-password android --android-signing-key-password android \
+  --android-signing-key-alias androiddebugkey \
   --yes -o release_android
 ```
 
