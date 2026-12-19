@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
+import pkgutil
 from pathlib import Path
 
 APP_DIR_NAME = "PhysicsCalculation"
@@ -35,7 +35,32 @@ class DataError(Exception):
 
 
 def bundled_dir() -> Path:
+    """内置数据目录（桌面端直接访问用；Android 上请用 bundled_bytes 读取）。"""
     return Path(__file__).resolve().parent.parent / "data"
+
+
+def bundled_bytes(filename: str) -> bytes:
+    """读取内置数据文件的原始字节。
+
+    通过 ``pkgutil`` 走包加载器：桌面端从源码目录读，Android（Flet /
+    serious_python）把 Python 代码打进 APK 内的 zip 时也能直接读，
+    不依赖 ``__file__`` 是真实文件系统路径。
+    """
+    try:
+        data = pkgutil.get_data("physics_calc", f"data/{filename}")
+    except (OSError, ImportError) as exc:
+        raise DataError(f"缺少内置数据文件：{filename}（{exc}）") from exc
+    if data is None:
+        raise DataError(f"缺少内置数据文件：data/{filename}")
+    return data
+
+
+def _digest(path: Path) -> str:
+    return hashlib.sha1(path.read_bytes()).hexdigest()
+
+
+def _digest_bytes(data: bytes) -> str:
+    return hashlib.sha1(data).hexdigest()
 
 
 def user_dir() -> Path:
@@ -46,10 +71,6 @@ def user_dir() -> Path:
     if base:
         return Path(base) / APP_DIR_NAME
     return Path.home() / ".config" / APP_DIR_NAME
-
-
-def _digest(path: Path) -> str:
-    return hashlib.sha1(path.read_bytes()).hexdigest()
 
 
 def _load_stamps(directory: Path) -> dict:
@@ -81,14 +102,11 @@ def ensure_user_files() -> Path:
     SYNCED.clear()
 
     for name, filename in FILES.items():
-        bundled = bundled_dir() / filename
         target = directory / filename
-        if not bundled.exists():
-            raise DataError(f"缺少内置数据文件：{bundled}")
-
-        bundled_digest = _digest(bundled)
+        bundled = bundled_bytes(filename)
+        bundled_digest = _digest_bytes(bundled)
         if not target.exists():
-            shutil.copyfile(bundled, target)
+            target.write_bytes(bundled)
             stamps[name] = bundled_digest
             changed = True
             continue
@@ -101,7 +119,7 @@ def ensure_user_files() -> Path:
             changed = True
             continue
         if user_digest == known and bundled_digest != user_digest:
-            shutil.copyfile(bundled, target)
+            target.write_bytes(bundled)
             stamps[name] = bundled_digest
             changed = True
             SYNCED.append(filename)
@@ -140,7 +158,15 @@ def read_user_text(name: str) -> str:
 
 
 def read_bundled(name: str) -> dict:
-    return _read(bundled_dir() / FILES[name])
+    filename = FILES[name]
+    data = bundled_bytes(filename)
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DataError(f"内置数据格式错误：{filename}（{exc}）") from exc
+    if not isinstance(payload, dict):
+        raise DataError(f"{filename} 的顶层必须是对象")
+    return payload
 
 
 def write_user(name: str, data: dict) -> Path:
@@ -163,9 +189,9 @@ def reset_to_defaults() -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     stamps = _load_stamps(directory)
     for name, filename in FILES.items():
-        source = bundled_dir() / filename
-        shutil.copyfile(source, directory / filename)
-        stamps[name] = _digest(source)
+        bundled = bundled_bytes(filename)
+        (directory / filename).write_bytes(bundled)
+        stamps[name] = _digest_bytes(bundled)
     _save_stamps(directory, stamps)
     return directory
 

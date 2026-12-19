@@ -1,6 +1,6 @@
 # Physics Calculation（物理计算器）
 
-一个用 **PySide6** 写的物理计算器：一行输入写清已知量，程序自动挑选「只差一个未知量」的公式，一步一步推出其他物理量；同时支持单位换算、一元方程、方程组与不等式的精确求解。单位和公式全部存放在 JSON 里，随时可以自定义。
+一个物理计算器：**桌面端用 PySide6**，**手机端（Android）用 Flet**（Flutter / Material 3）重写了同一套界面，两端共用计算核心与数据。一行输入写清已知量，程序自动挑选「只差一个未知量」的公式，一步一步推出其他物理量；同时支持单位换算、一元方程、方程组与不等式的精确求解。单位和公式全部存放在 JSON 里，随时可以自定义。
 
 ![主界面](shots/main_electric.png)
 
@@ -8,9 +8,9 @@
 
 单窗口 + 可停靠面板，每个面板都能拖动、浮动、叠成标签页，关闭后可从「视图」菜单重新打开，排布会自动记住。
 
-默认排布：上方从左到右是「历史记录 / 计算 / 常量与变量 / 公式表（单位表叠成标签）」，**输入条横跨整个底部**；「视图 → 重置布局」可随时回到这套排布。菜单栏是「视图 / 帮助 / 设置」——没有「文件」菜单，帮助里只有语法说明，数据管理都收在「设置」里。桌面端设置是**独立窗口**（非模态，可与主窗口同时操作），提供外部 JSON 导入；Android 端的设置与 JSON 编辑器是**铺满整屏的独立页面**，不弹对话框、也不占标签栏。手机端的 JSON 编辑页可修改 formulas.json、units.json、variables.json，保存前校验数据并写回；手机端不显示导入按钮，也没有「打开目录」（进不了系统文件管理器）。手机表格列超出可视宽度时可用表格底部的横向滚动条查看，不会撑宽页面。反馈邮箱、项目网址、Github 与署名先留空，填上 `src/physics_calc/__init__.py` 里的常量即会出现。
+默认排布：上方从左到右是「历史记录 / 计算 / 常量与变量 / 公式表（单位表叠成标签）」，**输入条横跨整个底部**；「视图 → 重置布局」可随时回到这套排布。菜单栏是「视图 / 帮助 / 设置」——没有「文件」菜单，帮助里只有语法说明，数据管理都收在「设置」里。桌面端设置是**独立窗口**（非模态，可与主窗口同时操作），提供外部 JSON 导入；桌面表格列超出可视宽度时可用表格底部的横向滚动条查看，不会撑宽页面。反馈邮箱、项目网址、Github 与署名先留空，填上 `src/physics_calc/__init__.py` 里的常量即会出现。
 
-Android 上是另一套固定布局：上方是「历史 / 常量变量 / 公式 / 单位」四页标签区（标签栏在页面下方），中间是计算结果，底部是输入框加一排快捷键（`+ − × ÷ = ( ) √`，点一下插到光标处）和「计算 / 语法 / 设置」三个等宽按钮，没有任何可拖动的东西。返回键不会退出应用：先关弹窗、再收键盘、再回主界面/第一个标签页，最后才切到后台。软键盘弹出时标签区自动让位，输入区（含快捷键）始终完整可见；从后台回到前台时会重新校准输入区与键盘位置。
+Android 手机端是独立的 **Flet** 界面（`src/physics_calc/mobile/`），Material 3 风格、跟随系统深浅色，状态栏/导航栏透明且图标自动反色，内容用 `SafeArea` 避开刘海与手势区，**没有上下黑边**。固定布局：上方是「历史 / 常量变量 / 公式 / 单位」四页标签区，中间是计算结果，底部是输入框加一排快捷键（`+ − × ÷ = ( ) √`，点一下插到光标处）和「计算 / 语法 / 设置」三个等宽按钮，没有任何可拖动的东西。软键盘弹出（底部 insets 变大）或横屏变矮时，标签区自动隐藏让位，输入区（含快捷键）始终完整可见。返回键遵循 Android 习惯逐级返回（编辑页 → 设置 → 主界面 → 切到后台）：先关弹窗/底部面板，再收键盘，再回上一层，不直接退出应用。手机端的设置、JSON 编辑器与语法说明都是**铺满整屏的独立页面**，不弹对话框、也不占标签栏；JSON 编辑页可修改 formulas.json、units.json、variables.json，保存前校验数据并写回；手机端不显示导入按钮，也没有「打开目录」。
 
 | 面板 | 作用 |
 | --- | --- |
@@ -73,11 +73,11 @@ Android 上是另一套固定布局：上方是「历史 / 常量变量 / 公式
 需要 Python 3.10+。
 
 ```bash
-pip install -e .
+pip install -e ".[desktop]"
 physics-Calculation
 ```
 
-`pip install -e .` 以 src 布局（`src/physics_calc`）可编辑安装，并注册 `physics-Calculation` 命令。也可以：
+`pip install -e ".[desktop]"` 以 src 布局（`src/physics_calc`）可编辑安装 PySide6 桌面端，并注册 `physics-Calculation` 命令。也可以：
 
 ```bash
 python run.py
@@ -85,13 +85,14 @@ python run.py
 python -m physics_calc
 ```
 
-想在电脑上预览手机界面（三段式固定布局，窗口按 411×914 打开）：
+手机界面是 Flet 实现的，可在电脑上以手机窗口预览（与真机运行同一份 `physics_calc.mobile.app`）：
 
 ```bash
-python run_mobile.py          # 等价于 python run.py --mobile
+pip install -e ".[mobile]"   # 安装 flet；首次运行会自动下载 flet-desktop 客户端
+python run_mobile.py
 ```
 
-Windows 上也可以直接双击 `run_mobile.bat`。真机（Android/iOS）启动时自动使用同一套手机布局，无需传参。所有平台都会自动跟随系统深浅色，系统切换时界面即时换色；Android 状态栏也会同步换色。调试时可用 `PHYSICS_CALC_THEME=dark` 或 `PHYSICS_CALC_THEME=light` 强制指定。
+Windows 上也可以直接双击 `run_mobile.bat`（内部调用 `run_mobile.py`）。Android 安装包里由 `src/mobile_main.py` 作为 Flet 入口启动同一套界面。桌面端与手机端都会自动跟随系统深浅色，系统切换时界面即时换色；Android 状态栏图标也会自动反色。调试时可用 `PHYSICS_CALC_THEME=dark` 或 `PHYSICS_CALC_THEME=light` 强制指定桌面端主题。
 
 ## 图标
 
@@ -102,13 +103,14 @@ Windows 上也可以直接双击 `run_mobile.bat`。真机（Android/iOS）启�
 | 窗口标题栏、任务栏、任务切换器 | `src/physics_calc/data/app.ico`（16/24/32/48/64/128/256 七档） |
 | exe 文件图标、桌面与开始菜单快捷方式 | Nuitka `--windows-icon-from-ico=packaging/app.ico` |
 | 安装程序自身、控制面板里的卸载项 | Inno Setup `SetupIconFile` → `packaging/app.ico` |
-| Android 桌面图标 | `src/physics_calc/data/logo.png`（buildozer `icon.filename`） |
+| Android 桌面图标（Flet） | `src/assets/icon.png`（Flet 的 `assets/icon.png`，由它生成各密度图标与启动图） |
 
-换 logo 后重新生成这三份文件即可：
+换 logo 后重新生成这些文件即可：
 
 ```bash
 python tools/make_icon.py LOGO/Physics_Calculation.png packaging/app.ico
 cp LOGO/Physics_Calculation.png src/physics_calc/data/logo.png
+cp LOGO/Physics_Calculation.png src/assets/icon.png
 cp packaging/app.ico src/physics_calc/data/app.ico
 ```
 
@@ -120,6 +122,7 @@ cp packaging/app.ico src/physics_calc/data/app.ico
 
 - Windows：`%APPDATA%\PhysicsCalculation\`
 - macOS / Linux：`~/.config/PhysicsCalculation/`
+- Android（Flet）：应用专属目录 `FLET_APP_STORAGE_DATA/PhysicsCalculation/`
 - 也可用环境变量 `PHYSICS_CALC_DATA` 指定目录
 
 ```
@@ -128,9 +131,12 @@ variables.json  物理量（符号、名称、量纲）
 formulas.json   公式（名称、分类、等式、说明）
 ```
 
-界面里新增/删除公式与单位时会先做完整校验（等式能否解析、符号是否已定义、单位量纲是否存在），有错逐条列出，不会写坏文件。用户没有改动过的文件随内置数据一起更新，改过的保持不变。
+内置 JSON 通过 `pkgutil` 从包内读取（不依赖 `__file__` 是真实路径），因此在 Android 上由 Flet 打进 APK 内的 zip 也能正常加载；写入用户目录后再由 `storage` 统一管理。桌面端和手机端共用同一份 `history.json`（字段完全一致，分数存成字符串），电脑预览与手机真机之间可以互通历史记录。
 
-桌面端设置页的「文件」区可分别导入这三份 JSON；选中文件后先与另外两份现有数据组合做完整校验，确认无误再覆盖用户目录里的对应文件并立即重载界面。手机端改为点「编辑 formulas.json / units.json / variables.json」进入应用内编辑页，编辑原文件后点「保存」；JSON 语法或数据结构校验失败时不会覆盖原文件。要恢复内置数据仍可用设置页的「用内置数据覆盖」。
+扩展/自定义方式：
+
+- 公式、单位、变量三份 JSON 可在界面里直接增删，或通过手机端「设置 → 编辑 xxx.json」修改；保存前都会用 `Library.from_dicts` 完整校验，校验失败不会覆盖原文件。
+- 桌面端设置页的「文件」区可分别导入这三份 JSON；选中文件后先与另外两份现有数据组合做完整校验，确认无误再覆盖用户目录里的对应文件并立即重载界面。手机端不提供导入按钮，统一用应用内 JSON 编辑页或「用内置数据覆盖」。
 
 ### 数据格式
 
@@ -177,26 +183,35 @@ formulas.json   公式（名称、分类、等式、说明）
 
 ```
 Physics_Calculation/
-├── pyproject.toml
-├── run.py                      启动脚本
-├── src/physics_calc/
-│   ├── app.py                  应用入口（字体、样式、数据加载）
-│   ├── __main__.py             python -m physics_calc
-│   ├── core/
-│   │   ├── numbers.py          Fraction 解析/格式化（分数、×10ⁿ）
-│   │   ├── expr.py             表达式解析、有理函数化简、一元方程求解
-│   │   ├── library.py          量纲/单位/物理量/公式注册表（JSON 驱动）
-│   │   ├── solver.py           单公式求解 + 已知量正向推理
-│   │   ├── command.py          输入行解析与执行（逗号/分号/不等式/换算）
-│   │   ├── inequality.py       不等式分段求解与解集文字
-│   │   └── storage.py          用户数据目录与 JSON 读写
-│   ├── data/                   内置默认数据（打包时一并安装）
-│   └── ui/
-│       ├── main_window.py      主窗口、停靠面板、菜单与布局记忆
-│       ├── panels.py           六个面板
-│       ├── mathrender.py       分数线的绘制委托
-│       └── theme.py            配色与 QSS
-├── tests/                      核心逻辑测试
+├── pyproject.toml              依赖分组：desktop（PySide6）/ mobile（flet）+ Flet 打包配置
+├── run.py                      桌面端启动（PySide6）
+├── run_mobile.py / .bat        手机界面桌面预览（Flet）
+├── src/
+│   ├── mobile_main.py          Android 打包入口（flet build 自动启动）
+│   ├── assets/icon.png         Android 图标源图（1024×1024）
+│   └── physics_calc/
+│       ├── app.py              桌面端入口（字体、样式、数据加载）
+│       ├── __main__.py         python -m physics_calc
+│       ├── core/
+│       │   ├── numbers.py      Fraction 解析/格式化（分数、×10ⁿ）
+│       │   ├── expr.py         表达式解析、有理函数化简、一元方程求解
+│       │   ├── library.py      量纲/单位/物理量/公式注册表（JSON 驱动）
+│       │   ├── solver.py       单公式求解 + 已知量正向推理
+│       │   ├── command.py      输入行解析与执行（逗号/分号/不等式/换算）
+│       │   ├── inequality.py   不等式分段求解与解集文字
+│       │   └── storage.py      用户数据目录与 JSON 读写（pkgutil 读取内置数据，兼容 zip 打包）
+│       ├── data/               内置默认数据（打包时一并安装）
+│       ├── mobile/             Flet 手机端
+│       │   ├── controller.py   计算/变量/常量/公式/单位/JSON 校验（纯 Python，无 GUI 依赖）
+│       │   ├── history.py      history.json 序列化（与桌面端格式一致）
+│       │   └── app.py          Material 3 手机界面、路由、返回键与键盘/安全区适配
+│       └── ui/                 桌面端 PySide6 界面
+│           ├── main_window.py  主窗口、停靠面板、菜单与布局记忆
+│           ├── panels.py       六个面板
+│           ├── mathrender.py   分数线的绘制委托
+│           └── theme.py        配色与 QSS
+├── tests/                      核心/手机端业务/桌面 UI 测试
+├── packaging/                  仅剩 Windows 图标 app.ico 与固定 debug keystore
 ├── tools/                      截图与尺寸探测脚本
 └── shots/                      界面截图
 ```
@@ -205,6 +220,13 @@ Physics_Calculation/
 
 ```bash
 python -m tests.test_core
+python -m tests.test_mobile
+```
+
+`test_mobile` 覆盖手机端业务层：计算与历史记录（含与桌面端一致的 JSON 字段、分数存成字符串）、歧义量选择、多算式切换、变量与常量、公式/单位表增删、JSON 编辑校验。桌面端 `test_ui` 需要 PySide6：
+
+```bash
+python -m tests.test_ui
 ```
 
 生成界面截图（不弹窗）：
@@ -215,21 +237,21 @@ python tools/screenshot.py
 
 ## 打包
 
-Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本地装 Nuitka / Inno Setup / Android SDK。
+Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本地装 Nuitka / Inno Setup / Flutter / Android SDK。
 
 在仓库的 **Actions → 打包 Physics Calculation → Run workflow** 里选目标：
 
 | target | 产物 |
 | --- | --- |
 | `windows` | `PhysicsCalculation-Windows-Setup` 里的 `Physics Calculation <版本> setup.exe` |
-| `android` | `PhysicsCalculation-Android-APK` 里的 `PhysicsCalculation-<版本>-arm64.apk` |
+| `android` | `PhysicsCalculation-Android-APK` 里的 `PhysicsCalculation-<版本>-arm64-v8a.apk` |
 | `both` | 两个作业并行跑，互不影响：一个失败不会连累另一个 |
 
-流程只上传 Artifact，**不发 Release、不写回分支**。版本号取自 `src/physics_calc/__init__.py` 的 `__version__`，改完再点 Run workflow 即可。
+流程只上传 Artifact，**不发 Release、不写回分支**。版本号取自 `src/physics_calc/__init__.py` 的 `__version__`，改完再点 Run workflow 即可。打包工作流还有两个版本输入：`pyside_version`（Windows 用，默认 `6.12.1`）和 `flet_version`（Android 用，默认 `1.1.4`）。
 
-- Windows：Nuitka 打出 `main.dist`，再由 Inno Setup 编译成安装包（脚本在 `.github/inno/PhysicsCalculation.iss`）。
-- Android：`pyside6-android-deploy` + buildozer，使用 Qt 官方的 `android_aarch64` 轮子；Android 作业固定在 Python 3.11，因为官方轮子是 cp311 标签。
-- **固定签名**：debug 包的签名由仓库自带的 `packaging/debug_keystore.b64` 提供，`packaging/android_build.py` 启动时无条件还原到 `~/.android/debug.keystore`，**不需要配置任何 GitHub Secret**，每次构建都是同一把钥匙（SHA1 `D9:05:B3:89:E7:E3:1B:37:03:4F:C8:F5:DC:18:88:D8:FB:FE:9B:8D`），新包可以直接覆盖安装。只在手机上还装着更早的「随机签名」旧包时需要先卸载一次：`adb uninstall org.physicsCalculation.physicsCalculation`。
+- Windows：Nuitka 打出 `main.dist`，再由 Inno Setup 编译成安装包（脚本在 `.github/inno/PhysicsCalculation.iss`）。打包时用 `--nofollow-import-to=physics_calc.mobile` 排除手机端模块，安装包不需要 Flet。
+- Android：**Flet** 的 `flet build apk`（Flutter + serious_python）。Flet CLI 会自动安装与之匹配的 Flutter SDK 并缓存到 `~/flutter`，APK 内由 serious_python 自带 Python 3.14 运行时；应用入口为 `src/mobile_main.py`，图标取自 `src/assets/icon.png`。产物是 `arm64-v8a` 单架构包，applicationId 与原包一致（`org.physicsCalculation.physicsCalculation`），可直接覆盖安装旧版。
+- **固定签名**：Flet 模板的 release 构建默认使用 debug 签名，AGP 从 `~/.android/debug.keystore` 读取。工作流在编译前用仓库自带的 `packaging/debug_keystore.b64` 还原这份 keystore（storepass / keypass 均为 `android`，别名 `androiddebugkey`），**不需要配置任何 GitHub Secret**；编译后再用 `apksigner` 校验产物证书 SHA-256 与固定 key 一致，每次构建都是同一把钥匙（SHA1 `D9:05:B3:89:E7:E3:1B:37:03:4F:C8:F5:DC:18:88:D8:FB:FE:9B:8D`）。只在手机上还装着更早的「随机签名」旧包时需要先卸载一次：`adb uninstall org.physicsCalculation.physicsCalculation`。
 
 本地手工打 Windows 包（可选）：
 
@@ -237,7 +259,22 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 pip install nuitka PySide6==6.9.3
 python -m nuitka --standalone --enable-plugin=pyside6 --windows-console-mode=disable ^
   --main=src/physics_calc/__main__.py --output-filename="Physics Calculation" ^
-  --output-folder-name=main --include-package=physics_calc --include-package-data=physics_calc
+  --output-folder-name=main --include-package=physics_calc --include-package-data=physics_calc ^
+  --nofollow-import-to=physics_calc.mobile
 ISCC.exe /DMyAppVersion=1.0.0 /DOutputBaseFilename="Physics Calculation 1.0.0 setup" ^
   /DMyAppExeName="Physics Calculation.exe" /DRepoRoot="%CD%" .github\inno\PhysicsCalculation.iss
 ```
+
+本地手工打 Android APK（可选，需要 Flutter 依赖的 JDK 17 / Android SDK，Flet CLI 会补齐其余工具）：
+
+```bash
+pip install "flet-cli==1.1.4"
+# Windows 下 keystore 路径为 %USERPROFILE%\.android\debug.keystore
+base64 -d packaging/debug_keystore.b64 > ~/.android/debug.keystore && chmod 600 ~/.android/debug.keystore
+flet build apk --project PhysicsCalculation --artifact PhysicsCalculation \
+  --product "Physics Calculation" --bundle-id org.physicsCalculation.physicsCalculation \
+  --build-version 1.0.0 --build-number 1 --arch arm64-v8a --python-version 3.14 \
+  --yes -o release_android
+```
+
+`[tool.flet.app]` 在 `pyproject.toml` 里指定 `path = "src"`、`module = "mobile_main"`，`[tool.flet.android] dependencies` 只声明 `flet`，所以 `project.dependencies` 留空不会把 PySide6 打进 APK。Flet 在安卓上把纯 Python 打成 zip 通过 zipimport 加载，`storage.bundled_bytes()` 使用 `pkgutil.get_data` 读取内置 JSON，不依赖 `__file__` 是真实路径；用户数据写入 `FLET_APP_STORAGE_DATA/PhysicsCalculation/`。

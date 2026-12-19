@@ -1,13 +1,13 @@
 @echo off
-rem 双击此处：以手机界面启动 Physics Calculation
+rem 双击此处：以手机界面（Flet）启动 Physics Calculation
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
 if exist ".venv\Scripts\python.exe" (
-    ".venv\Scripts\python.exe" run.py --mobile %*
+    ".venv\Scripts\python.exe" run_mobile.py %*
 ) else (
-    python run.py --mobile %*
+    python run_mobile.py %*
 )
 
 if errorlevel 1 (

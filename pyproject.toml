@@ -9,8 +9,16 @@ description = "Physics Calculation：物理公式自动匹配、单位换算、�
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Physics Calculation" }]
-keywords = ["physics", "python", "pyside6", "Calculation", "物理"]
-dependencies = ["PySide6>=6.6"]
+keywords = ["physics", "python", "pyside6", "flet", "Calculation", "物理"]
+# 公共依赖留空：桌面端（PySide6）与手机端（Flet）各自按需安装，
+# 这样 `flet build apk` 读取依赖时不会把 PySide6 塞进 APK。
+dependencies = []
+
+[project.optional-dependencies]
+# 桌面端：pip install -e ".[desktop]"
+desktop = ["PySide6>=6.6"]
+# 手机端本地预览：pip install -e ".[mobile]"（首次运行会自动补装 flet-desktop）
+mobile = ["flet>=1.0"]
 
 [project.gui-scripts]
 physics-Calculation = "physics_calc.app:main"
@@ -24,3 +32,19 @@ include = ["physics_calc*"]
 
 [tool.setuptools.package-data]
 physics_calc = ["data/*.json", "data/*.png", "data/*.ico"]
+
+# ---------------------------------------------------------------------------
+# Flet（手机端 / Android 打包）
+#   flet build apk 从仓库根目录执行：
+#     * 入口在 src/mobile_main.py（下面 module 指定）；
+#     * 资源目录为 app.path 下的 assets（src/assets/icon.png）。
+# ---------------------------------------------------------------------------
+[tool.flet.app]
+path = "src"
+module = "mobile_main"
+# 手机端不需要桌面端 PySide6 界面与桌面入口，不打进 APK
+exclude = ["physics_calc/ui", "physics_calc/app.py", "physics_calc/__main__.py"]
+
+[tool.flet.android]
+# APK 内只需要 Flet 运行时；flet build 会自动把它固定到 CLI 同一版本。
+dependencies = ["flet>=1.0"]

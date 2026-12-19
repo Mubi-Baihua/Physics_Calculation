@@ -1,0 +1,2582 @@
+"""Flet 手机界面：Material 3、跟随系统深浅色、真全屏（去黑边）与软键盘自适应。
+
+界面结构沿用原来手机端的三段式：
+
+    ┌──────────────────────────┐
+    │ 四页标签区（历史/常量变量/公式/单位）│  ← 软键盘弹出时自动让位
+    ├──────────────────────────┤
+    │ 计算结果 + 多算式/歧义选项          │
+    ├──────────────────────────┤
+    │ 符号快捷键 · 计算/语法/设置 · 输入框 │
+    └──────────────────────────┘
+
+设置、JSON 编辑与语法说明都是独立的整屏 ``ft.View``：
+安卓返回键逐级返回（编辑页 → 设置 → 主界面 → 切到后台），不会直接退出应用。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+
+import flet as ft
+
+from .. import CREDITS, FEEDBACK_EMAIL, GITHUB_URL, PROJECT_URL, __version__
+from ..core import storage
+from ..core.command import Outcome, ResultRow
+from ..core.library import Formula, get_library
+from ..core.numbers import format_decimal
+from .controller import MobileController, SubmitResult, result_text
+from .history import HistoryEntry
+
+SEED_COLOR = "#0067C0"
+MONO = "monospace"
+QUICK_KEYS = ("+", "−", "×", "÷", "=", "(", ")", "√")
+COLUMNS = ("量", "数值", "分数", "单位", "依据")
+
+#: 标签页顺序：名称 → (标题, 图标)
+TABS = (
+    ("history", "历史", ft.Icons.HISTORY),
+    ("assign", "常量变量", ft.Icons.TUNE),
+    ("formula", "公式", ft.Icons.FUNCTIONS),
+    ("unit", "单位", ft.Icons.STRAIGHTEN),
+)
+QUICK_KEYS_HELP = "".join(QUICK_KEYS)
+
+
+# ---------------------------------------------------------------------------
+# 数据目录：Android 上选一个确定可写的应用私有目录
+# ---------------------------------------------------------------------------
+def configure_data_dir() -> Path:
+    """确定用户数据目录并写入 PHYSICS_CALC_DATA。
+
+    Flet 在 Android 上通过 ``FLET_APP_STORAGE_DATA`` 提供应用专属可写目录；
+    桌面预览则沿用原来的 ``%APPDATA%\\PhysicsCalculation`` / ``~/.config``。
+    逐个探测可写性，保证在真机上不会因为 HOME 不可写而启动失败。
+    """
+    if os.environ.get(storage.ENV_OVERRIDE):
+        return storage.user_dir()
+    candidates: list[Path] = []
+    flet_data = os.environ.get("FLET_APP_STORAGE_DATA")
+    if flet_data:
+        candidates.append(Path(flet_data) / storage.APP_DIR_NAME)
+    android_private = os.environ.get("ANDROID_PRIVATE")
+    if android_private:
+        candidates.append(Path(android_private) / "data")
+    if os.environ.get("APPDATA") or os.environ.get("XDG_CONFIG_HOME"):
+        candidates.append(storage.user_dir())
+    candidates.append(Path.home() / ".config" / storage.APP_DIR_NAME)
+    candidates.append(Path(tempfile.gettempdir()) / storage.APP_DIR_NAME)
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write_probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError:
+            continue
+        os.environ[storage.ENV_OVERRIDE] = str(candidate)
+        return candidate
+    return storage.user_dir()
+
+
+# ---------------------------------------------------------------------------
+# 主题：Material 3 种子色，浅色/深色各一份，状态栏图标自动反色
+# ---------------------------------------------------------------------------
+def _overlay(dark: bool) -> ft.SystemOverlayStyle:
+    # Android 读 *_icon_brightness（深色底配浅色图标，反之深色图标）；
+    # iOS 读 status_bar_brightness，语义相反（表示状态栏底色明暗）。
+    icon = ft.Brightness.LIGHT if dark else ft.Brightness.DARK
+    return ft.SystemOverlayStyle(
+        status_bar_color=ft.Colors.TRANSPARENT,
+        system_navigation_bar_color=ft.Colors.TRANSPARENT,
+        system_navigation_bar_divider_color=ft.Colors.TRANSPARENT,
+        status_bar_brightness=ft.Brightness.DARK if dark else ft.Brightness.LIGHT,
+        status_bar_icon_brightness=icon,
+        system_navigation_bar_icon_brightness=icon,
+    )
+
+
+def _text_theme(font_family: str | None = None) -> ft.TextTheme:
+    """所有文本角色统一为常规字重，避免中文在回退字体上时而变粗。
+
+    必须显式指定 ON_SURFACE：Flet 对主题里未着色的 TextStyle 会回退成白色，
+    在浅色背景（例如弹窗标题与正文）下会与背景同色而看不见。
+    同时把桌面字体写进每个角色，避免按钮/标签回退到默认字体而出现异体字形。
+    """
+    def style() -> ft.TextStyle:
+        return ft.TextStyle(
+            weight=ft.FontWeight.NORMAL,
+            color=ft.Colors.ON_SURFACE,
+            font_family=font_family,
+        )
+
+    return ft.TextTheme(
+        display_large=style(),
+        display_medium=style(),
+        display_small=style(),
+        headline_large=style(),
+        headline_medium=style(),
+        headline_small=style(),
+        title_large=style(),
+        title_medium=style(),
+        title_small=style(),
+        body_large=style(),
+        body_medium=style(),
+        body_small=style(),
+        label_large=style(),
+        label_medium=style(),
+        label_small=style(),
+    )
+
+
+def build_theme(dark: bool, font_family: str | None = None) -> ft.Theme:
+    return ft.Theme(
+        color_scheme_seed=SEED_COLOR,
+        font_family=font_family,
+        text_theme=_text_theme(font_family),
+        system_overlay_style=_overlay(dark),
+    )
+
+
+HELP_MARKDOWN = f"""# 语法说明
+
+**输入规则**
+
+- **逗号**：分隔多个已知量，例如 `U=6V,R=4Ω`。空格只用于视觉分隔，不影响解析。
+- **分号**：联立求解，例如 `x+y=3;x-y=1`、`U=6V;I=U/R`。
+- **等号**：赋值或方程，例如 `m=2kg`、`2x+3=7`、`1/R=1/4+1/6`。
+- **不等式**：运算符与 Python 一致，例如 `2x+3>7`、`x^2-5x+6<=0`，程序给出解集。
+- **等号后只写符号**：指定求解目标，例如 `U=6V,R=4Ω,=I`。
+- **大于号**：右侧为单位时做单位换算，例如 `6V > mV`；右侧留空则列出该量纲的全部单位。
+- **单位**：可以省略，此时采用默认单位；大小写不敏感，`ma` 与 `MA` 都识别为 mA。
+- **全角半角**不做区分，`Ｕ＝６Ｖ，Ｒ＝４Ω` 与半角写法等价。
+- 上标可写 `x^2` 或 `x²`；乘法用 `*`，除法用 `/`。
+- **平方根**：`√8`、`√(3+4)`、`sqrt(8)` 都可以。
+- **立方根 / n 次根**：**根号后紧跟的数字是根指数**，例如 `9√3` 是 9 的立方根（³√9）、`8√3` = 2、`16√4` 是 16 的四次方根；**根号前用括号隔开表示倍数**，例如 `3(√9)` 是 3 倍根号 9，等于 9。
+- **三角函数**：`sin30`、`sin(30°)`、`cos60`、`tan45` 默认按「度」算；要按弧度写 `sin(0.5rad)`。
+- **精确形式**统一显示在「分数」列：`√8` → `2√2`、`sin45` → `√2/2`、`9√3` → `³√9`，数值列仍给小数。
+- **字母变量**：变量名限一个英文字母；`x=1A,b=2A` 定义后 `x+b` 直接得 `3A`；也可在「常量变量」页填写。
+- **常量**：重力系数 g 默认 `10N/kg`，点一下常量即可修改数值；输入里写 `g=9.8N/kg` 只对这一次生效。
+- 只写数值和单位时（例如 `2m`），程序按同一行其它已知量判断它属于哪个物理量；仍有多种可能时，在输入框上方列出选项。
+- 同一物理量有多条公式时（例如串联与并联），结果表上方会列出可选算式，选择后重新计算。
+
+**计算**
+
+- 按键盘上的回车或点「计算」按钮。
+- 输入框下方有 `{QUICK_KEYS_HELP}` 一排快捷键，点一下插到光标处，不用在键盘里翻符号。
+
+**公式 / 单位**
+
+- 单击只选中；点「复制」按钮才复制到剪贴板，点「插入」才会写进输入框。
+- 长按可以打开更多操作（新增、删除、只填求解目标等）。
+
+**历史记录**
+
+- 单击卡片：在结果区原样显示当时的计算结果（不重算）。
+- 点卡片右侧的 ↻：把算式填回输入框并重新计算；长按可复制、删除或清空。
+"""
+
+
+# ---------------------------------------------------------------------------
+# 应用主体
+# ---------------------------------------------------------------------------
+class MobileApp:
+    def __init__(self, page: ft.Page) -> None:
+        self.page = page
+        self.controller = MobileController()
+        self._clipboard = ft.Clipboard()
+        self._launcher = ft.UrlLauncher()
+        self._snackbar: ft.SnackBar | None = None
+
+        # 当前结果区状态
+        self._outcome: Outcome | None = None
+        self._rows: list[ResultRow] = []
+
+        # 标签页状态
+        self._tab_index = 0
+        self._tab_dirty: set[int] = set(range(len(TABS)))
+        self._selected_history: HistoryEntry | None = None
+
+        # 公式页
+        self._formula_selected: Formula | None = None
+
+        # 单位页
+        dims = self.controller.dimension_items()
+        self._unit_dim = dims[0][0] if dims else ""
+        self._unit_name = self.controller.default_unit(self._unit_dim)
+        self._unit_sel: tuple[int, int] | None = None
+        self._unit_rows: list[tuple[str, str, str]] = []
+
+        # 编辑页（每次进入重建）
+        self._editor_name: str | None = None
+        self._editor_field: ft.TextField | None = None
+        self._editor_message: ft.Text | None = None
+
+        # 设置页
+        self._update_hint: ft.Text | None = None
+
+        self._compact = False
+        self._build_controls()
+
+    # ==================================================================
+    # 启动
+    # ==================================================================
+    def start(self) -> None:
+        page = self.page
+        page.title = "Physics Calculation"
+        page.theme_mode = ft.ThemeMode.SYSTEM
+        # 强制简体中文区域设置：CJK 回退字体按 locale 选择字形，
+        # 未指定时 Android 等平台常落到日文变体字形（如「直」「骨」「复」）。
+        zh_cn = ft.Locale(language_code="zh", script_code="Hans", country_code="CN")
+        page.locale_configuration = ft.LocaleConfiguration(
+            supported_locales=[
+                ft.Locale(language_code="zh"),
+                ft.Locale(language_code="zh", script_code="Hans"),
+                zh_cn,
+            ],
+            current_locale=zh_cn,
+        )
+        # Windows 桌面预览固定用微软雅黑 UI，避免中英文混排时字符回退到不同字体而粗细不一；
+        # Android 交给系统默认字体（Noto Sans CJK），无需也无法指定桌面字体。
+        platform = getattr(page, "platform", None)
+        desktop_font = "Microsoft YaHei UI" if platform == ft.PagePlatform.WINDOWS else None
+        page.theme = build_theme(dark=False, font_family=desktop_font)
+        page.dark_theme = build_theme(dark=True, font_family=desktop_font)
+        page.bgcolor = ft.Colors.SURFACE
+        page.padding = 0
+        page.spacing = 0
+        # 桌面预览（run_mobile.py）按手机竖屏比例开窗；真机上窗口尺寸由系统决定
+        if platform not in (
+            ft.PagePlatform.ANDROID,
+            ft.PagePlatform.IOS,
+        ):
+            try:
+                page.window.width = 411
+                page.window.height = 914
+            except Exception:  # noqa: BLE001
+                pass
+        page.services.append(self._clipboard)
+        page.services.append(self._launcher)
+        page.on_route_change = self._on_route_change
+        page.on_view_pop = self._on_view_pop
+        page.on_media_change = self._on_media_change
+        self._on_route_change(None)
+
+    # ==================================================================
+    # 通用小工具
+    # ==================================================================
+    def _snack(self, message: str) -> None:
+        if not message:
+            return
+        try:
+            if self._snackbar is not None and self._snackbar.open:
+                self.page.pop_dialog()
+        except Exception:  # noqa: BLE001
+            pass
+        bar = ft.SnackBar(
+            content=ft.Text(message, size=13),
+            duration=ft.Duration(milliseconds=2600),
+        )
+        self._snackbar = bar
+        self.page.show_dialog(bar)
+
+    def _copy(self, text: str) -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        self.page.run_task(self._copy_task, text)
+
+    async def _copy_task(self, text: str) -> None:
+        try:
+            await self._clipboard.set(text)
+        except Exception:  # noqa: BLE001
+            pass
+        shown = text if len(text) <= 24 else text[:24] + "…"
+        self._snack(f"已复制「{shown}」。")
+
+    def _open_url(self, url: str) -> None:
+        self.page.run_task(self._open_url_task, url)
+
+    async def _open_url_task(self, url: str) -> None:
+        try:
+            await self._launcher.launch_url(url)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _navigate(self, route: str) -> None:
+        self.page.navigate(route)
+
+    def _go_back(self, _event=None) -> None:
+        self.page.run_task(self._go_back_task)
+
+    async def _go_back_task(self) -> None:
+        if len(self.page.views) > 1:
+            self.page.views.pop()
+            self.page.update()
+            await self.page.push_route(self.page.views[-1].route)
+
+    def _confirm(self, title: str, message: str, on_yes, yes_label: str = "确定") -> None:
+        def yes(_event) -> None:
+            self.page.pop_dialog()
+            on_yes()
+
+        def no(_event) -> None:
+            self.page.pop_dialog()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(title, size=17),
+            content=ft.Text(message, size=14),
+            actions=[
+                ft.TextButton(content="取消", on_click=no),
+                ft.FilledButton(content=yes_label, on_click=yes),
+            ],
+        )
+        self.page.show_dialog(dialog)
+
+    def _show_sheet(self, title: str, items: list[tuple[str, object, object]]) -> None:
+        """底部操作面板：items = [(文案, 图标, 回调)]。"""
+        tiles: list[ft.Control] = [
+            ft.Container(
+                padding=ft.Padding.only(left=16, right=16, top=6, bottom=2),
+                content=ft.Text(
+                    title, size=13, color=ft.Colors.ON_SURFACE_VARIANT
+                ),
+            )
+        ]
+        for label, icon, callback in items:
+            def make(_event, cb=callback) -> None:
+                self.page.pop_dialog()
+                cb()
+
+            tiles.append(
+                ft.ListTile(
+                    leading=ft.Icon(icon, size=20) if icon is not None else None,
+                    title=ft.Text(label, size=14),
+                    dense=True,
+                    on_click=make,
+                )
+            )
+        sheet = ft.BottomSheet(
+            show_drag_handle=True,
+            scrollable=True,
+            content=ft.Container(
+                padding=ft.Padding.only(bottom=10),
+                content=ft.Column(tight=True, spacing=0, controls=tiles),
+            ),
+        )
+        self.page.show_dialog(sheet)
+
+    def _radio_mark(self, selected: bool, size: int = 20) -> ft.Icon:
+        return ft.Icon(
+            ft.Icons.RADIO_BUTTON_CHECKED if selected else ft.Icons.RADIO_BUTTON_UNCHECKED,
+            size=size,
+            color=ft.Colors.PRIMARY if selected else ft.Colors.ON_SURFACE_VARIANT,
+        )
+
+    def _action_button(self, label: str, on_click, *, primary: bool = False) -> ft.Control:
+        cls = ft.FilledButton if primary else ft.FilledTonalButton
+        return cls(
+            content=ft.Text(label, size=13),
+            height=40,
+            expand=True,
+            on_click=on_click,
+            style=ft.ButtonStyle(
+                shape=ft.RoundedRectangleBorder(radius=10),
+                padding=ft.Padding.symmetric(horizontal=6, vertical=0),
+            ),
+        )
+
+    def _divider(self) -> ft.Control:
+        return ft.Divider(height=1, thickness=1, color=ft.Colors.OUTLINE_VARIANT)
+
+    # ==================================================================
+    # 路由与视图栈
+    # ==================================================================
+    def _on_route_change(self, event) -> None:
+        route = (event.route if event is not None and getattr(event, "route", None) else None) or self.page.route or "/"
+        route = route.split("?")[0] or "/"
+        views = [self._build_main_view()]
+        if route == "/settings":
+            views.append(self._build_settings_view())
+        elif route.startswith("/edit/"):
+            name = route.split("/", 2)[-1]
+            views.append(self._build_settings_view())
+            views.append(self._build_editor_view(name))
+        elif route == "/help":
+            views.append(self._build_help_view())
+        self.page.views = views
+        self.page.update()
+
+    async def _on_view_pop(self, event) -> None:
+        if len(self.page.views) > 1:
+            view = getattr(event, "view", None)
+            index = next(
+                (i for i, item in enumerate(self.page.views) if item is view), None
+            )
+            if index is not None:
+                del self.page.views[index]
+            else:
+                self.page.views.pop()
+            self.page.update()
+            await self.page.push_route(self.page.views[-1].route)
+
+    def _on_media_change(self, event) -> None:
+        """软键盘弹出（view_insets 底部变高）或横屏变矮时，隐藏标签区保住输入区。"""
+        insets_bottom = 0
+        try:
+            insets = getattr(event, "view_insets", None)
+            insets_bottom = getattr(insets, "bottom", 0) or 0
+        except Exception:  # noqa: BLE001
+            insets_bottom = 0
+        height = self.page.height or 0
+        compact = insets_bottom > 100 or (0 < height < 480)
+        if compact != self._compact:
+            self._compact = compact
+            self._tabs_block.visible = not compact
+            self.page.update()
+
+    # ==================================================================
+    # 主界面骨架
+    # ==================================================================
+    def _build_controls(self) -> None:
+        self._build_input_block()
+        self._build_results_block()
+        self._build_history_page()
+        self._build_assign_page()
+        self._build_formula_page()
+        self._build_unit_page()
+
+        self._tab_bar = ft.Container(
+            bgcolor=ft.Colors.SURFACE_CONTAINER,
+            content=ft.Row(spacing=0, controls=self._build_tab_buttons()),
+        )
+        self._tab_body = ft.Container(content=self._tab_pages()[self._tab_index], expand=True)
+        self._tabs_block = ft.Column(
+            expand=3,
+            spacing=0,
+            controls=[self._tab_body, self._tab_bar],
+        )
+        self._main_root = ft.Column(
+            expand=True,
+            spacing=0,
+            controls=[
+                self._tabs_block,
+                self._divider(),
+                self._results_block,
+                self._divider(),
+                self._input_block,
+            ],
+        )
+        self._build_main_tab_content()
+        self._show_placeholder("暂无结果", error=False)
+
+    def _tab_pages(self) -> list[ft.Control]:
+        return [self._history_page, self._assign_page, self._formula_page, self._unit_page]
+
+    def _build_tab_buttons(self) -> list[ft.Control]:
+        buttons: list[ft.Control] = []
+        for index, (_name, label, icon) in enumerate(TABS):
+            selected = index == self._tab_index
+            color = ft.Colors.ON_SECONDARY_CONTAINER if selected else ft.Colors.ON_SURFACE_VARIANT
+            buttons.append(
+                ft.Container(
+                    expand=True,
+                    height=56,
+                    alignment=ft.Alignment.CENTER,
+                    ink=True,
+                    on_click=lambda _event, i=index: self._select_tab(i),
+                    content=ft.Column(
+                        spacing=2,
+                        tight=True,
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        controls=[
+                            ft.Container(
+                                padding=ft.Padding.symmetric(horizontal=16, vertical=2),
+                                border_radius=12,
+                                bgcolor=ft.Colors.SECONDARY_CONTAINER if selected else ft.Colors.TRANSPARENT,
+                                content=ft.Icon(icon, size=20, color=color),
+                            ),
+                            ft.Text(
+                                label,
+                                size=12,
+                                color=color,
+                            ),
+                        ],
+                    ),
+                )
+            )
+        return buttons
+
+    def _select_tab(self, index: int) -> None:
+        if index == self._tab_index:
+            return
+        self._tab_index = index
+        self._tab_body.content = self._tab_pages()[index]
+        self._tab_bar.content = ft.Row(spacing=0, controls=self._build_tab_buttons())
+        self._refresh_current_tab()
+        self.page.update()
+
+    def _refresh_current_tab(self) -> None:
+        if self._tab_index in self._tab_dirty:
+            renderers = {
+                0: self._render_history,
+                1: self._render_assign,
+                2: self._render_formulas,
+                3: self._render_units,
+            }
+            renderers[self._tab_index]()
+            self._tab_dirty.discard(self._tab_index)
+
+    def _invalidate(self, *names: str) -> None:
+        """标记标签页数据已过期；当前正在看的标签页立即重绘，其余留到切过去时再画。"""
+        index_of = {name: index for index, (name, _label, _icon) in enumerate(TABS)}
+        for name in names:
+            index = index_of.get(name)
+            if index is not None:
+                self._tab_dirty.add(index)
+        if self._tab_index in self._tab_dirty:
+            self._refresh_current_tab()
+
+    def _build_main_tab_content(self) -> None:
+        self._tab_body.content = self._tab_pages()[self._tab_index]
+        self._refresh_current_tab()
+
+    def _build_main_view(self) -> ft.View:
+        self._refresh_current_tab()
+        return ft.View(
+            route="/",
+            padding=0,
+            spacing=0,
+            bgcolor=ft.Colors.SURFACE,
+            controls=[
+                ft.SafeArea(
+                    expand=True,
+                    avoid_intrusions_top=True,
+                    avoid_intrusions_bottom=True,
+                    avoid_intrusions_left=False,
+                    avoid_intrusions_right=False,
+                    content=self._main_root,
+                )
+            ],
+        )
+
+    # ==================================================================
+    # 输入区
+    # ==================================================================
+    def _build_input_block(self) -> None:
+        self._preview = ft.Text(
+            "",
+            size=13,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+            max_lines=2,
+            overflow=ft.TextOverflow.ELLIPSIS,
+            visible=False,
+        )
+        self._choice_host = ft.Column(spacing=4, tight=True, visible=False)
+
+        keypad = ft.Row(
+            spacing=4,
+            controls=[
+                ft.Container(
+                    expand=True,
+                    height=40,
+                    alignment=ft.Alignment.CENTER,
+                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
+                    border_radius=8,
+                    ink=True,
+                    on_click=lambda _event, key=key: self._insert_text(key),
+                    content=ft.Text(key, size=16, font_family=MONO, color=ft.Colors.ON_SURFACE),
+                )
+                for key in QUICK_KEYS
+            ],
+        )
+        buttons = ft.Row(
+            spacing=8,
+            controls=[
+                self._action_button("计算", self._on_submit_click, primary=True),
+                self._action_button("语法", lambda _event: self._navigate("/help")),
+                self._action_button("设置", lambda _event: self._navigate("/settings")),
+            ],
+        )
+        self._input = ft.TextField(
+            value="",
+            hint_text="输入算式，如 U=6V,R=4Ω",
+            hint_style=ft.TextStyle(size=14, color=ft.Colors.ON_SURFACE_VARIANT),
+            text_style=ft.TextStyle(font_family=MONO, size=15, color=ft.Colors.ON_SURFACE),
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.InputBorder.NONE,
+            border_radius=10,
+            content_padding=ft.Padding.symmetric(horizontal=12, vertical=12),
+            autocorrect=False,
+            enable_suggestions=False,
+            capitalization=ft.TextCapitalization.NONE,
+            on_change=self._on_input_change,
+            on_submit=self._on_submit_click,
+            on_focus=self._on_input_focus,
+        )
+        self._input_block = ft.Container(
+            padding=ft.Padding.only(left=8, right=8, top=6, bottom=8),
+            content=ft.Column(
+                spacing=6,
+                tight=True,
+                controls=[self._preview, self._choice_host, keypad, buttons, self._input],
+            ),
+        )
+
+    def _reset_input_choices(self) -> None:
+        self.controller.choices.clear()
+        self.controller.ambiguities = []
+        self._choice_host.controls = []
+        self._choice_host.visible = False
+
+    def _on_input_focus(self, _event) -> None:
+        # 聚焦输入框时顺手滚到底部，避免高亮被键盘挡住（媒体变化事件会处理紧凑布局）
+        pass
+
+    def _on_input_change(self, _event) -> None:
+        self._reset_input_choices()
+        self._refresh_preview()
+        self.page.update()
+
+    def _refresh_preview(self) -> None:
+        text = (self._input.value or "").strip()
+        preview = self.controller.preview(text) if text else ""
+        self._preview.value = preview
+        self._preview.visible = bool(preview)
+
+    def _cursor_position(self, text: str) -> int:
+        selection = self._input.selection
+        if selection is None:
+            return len(text)
+        base = getattr(selection, "base_offset", None)
+        if base is None or base < 0 or base > len(text):
+            return len(text)
+        return base
+
+    def _set_input_text(self, text: str, *, cursor_at_end: bool = True) -> None:
+        self._input.value = text
+        if cursor_at_end:
+            self._input.selection = ft.TextSelection(
+                base_offset=len(text), extent_offset=len(text)
+            )
+
+    def _insert_text(self, token: str) -> None:
+        text = self._input.value or ""
+        position = self._cursor_position(text)
+        new_text = text[:position] + token + text[position:]
+        self._input.value = new_text
+        cursor = position + len(token)
+        self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
+        self._reset_input_choices()
+        self._refresh_preview()
+        self.page.update()
+
+    def _on_submit_click(self, _event=None) -> None:
+        text = (self._input.value or "").strip()
+        if not text:
+            return
+        self._apply_submit(self.controller.submit(text))
+
+    def _render_ambiguities(self, ambiguities) -> None:
+        controls: list[ft.Control] = []
+        for ambiguity in ambiguities:
+            token = f"{format_decimal(ambiguity.value)} {ambiguity.unit}".strip()
+            options: list[ft.Control] = []
+            for symbol in ambiguity.candidates:
+                name = self.controller.symbol_name(symbol)
+                label = f"{symbol} {name}" if name and name != symbol else symbol
+                selected = symbol == ambiguity.chosen
+                options.append(
+                    ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+                        border_radius=8,
+                        bgcolor=ft.Colors.SECONDARY_CONTAINER
+                        if selected
+                        else ft.Colors.SURFACE_CONTAINER_HIGH,
+                        ink=True,
+                        on_click=lambda _event, index=ambiguity.index, key=symbol: self._on_ambiguity_change(
+                            index, key
+                        ),
+                        content=ft.Row(
+                            spacing=4,
+                            tight=True,
+                            controls=[
+                                self._radio_mark(selected, 18),
+                                ft.Text(label, size=13),
+                            ],
+                        ),
+                    )
+                )
+            controls.append(
+                ft.Column(
+                    spacing=4,
+                    tight=True,
+                    controls=[
+                        ft.Text(
+                            f"{token} 属于哪个物理量？",
+                            size=13,
+                            color=ft.Colors.ON_SURFACE,
+                        ),
+                        ft.Row(spacing=6, run_spacing=4, wrap=True, controls=options),
+                    ],
+                )
+            )
+        self._choice_host.controls = controls
+        self._choice_host.visible = bool(controls)
+
+    def _on_ambiguity_change(self, index: int, symbol: str) -> None:
+        result = self.controller.choose_ambiguity(index, symbol, self._input.value or "")
+        if result is not None:
+            self._apply_submit(result)
+
+    # ==================================================================
+    # 结果区
+    # ==================================================================
+    def _build_results_block(self) -> None:
+        self._formula_choice_host = ft.Column(spacing=2, tight=True, visible=False)
+        self._results_view = ft.Column(
+            expand=True,
+            scroll=ft.ScrollMode.AUTO,
+            spacing=4,
+            alignment=ft.MainAxisAlignment.CENTER,
+        )
+        self._notes_text = ft.Text(
+            "",
+            size=12,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+            max_lines=2,
+            overflow=ft.TextOverflow.ELLIPSIS,
+        )
+        self._warnings_text = ft.Text(
+            "",
+            size=12,
+            color=ft.Colors.ERROR,
+            visible=False,
+        )
+        self._results_block = ft.Container(
+            expand=2,
+            padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+            content=ft.Column(
+                expand=True,
+                spacing=4,
+                controls=[
+                    self._formula_choice_host,
+                    self._results_view,
+                    self._notes_text,
+                    self._warnings_text,
+                ],
+            ),
+        )
+
+    def _show_placeholder(self, text: str, *, error: bool) -> None:
+        self._results_view.alignment = ft.MainAxisAlignment.CENTER
+        self._results_view.controls = [
+            ft.Container(
+                padding=ft.Padding.symmetric(horizontal=8, vertical=12),
+                alignment=ft.Alignment.CENTER,
+                content=ft.Text(
+                    text,
+                    size=13,
+                    color=ft.Colors.ERROR if error else ft.Colors.ON_SURFACE_VARIANT,
+                    text_align=ft.TextAlign.CENTER,
+                ),
+            )
+        ]
+
+    def _render_results_table(self) -> None:
+        rows = self._rows
+        if not rows:
+            self._show_placeholder("暂无结果", error=False)
+            return
+        data_rows: list[ft.DataRow] = []
+        for row in rows:
+            label = (
+                row.name
+                if (not row.symbol or row.name == row.symbol)
+                else f"{row.name}（{row.symbol}）"
+            )
+            data_rows.append(
+                ft.DataRow(
+                    cells=[
+                        ft.DataCell(
+                            ft.Text(
+                                label,
+                                size=13,
+                                color=ft.Colors.PRIMARY if row.is_target else None,
+                            )
+                        ),
+                        ft.DataCell(
+                            ft.Text(
+                                row.decimal,
+                                size=13,
+                                font_family=MONO,
+                                text_align=ft.TextAlign.RIGHT,
+                            )
+                        ),
+                        ft.DataCell(
+                            ft.Text(
+                                row.fraction or "—",
+                                size=13,
+                                font_family=MONO,
+                                text_align=ft.TextAlign.RIGHT,
+                            )
+                        ),
+                        ft.DataCell(ft.Text(row.unit, size=13)),
+                        ft.DataCell(ft.Text(row.source, size=12)),
+                    ],
+                    on_long_press=lambda _event, r=row: self._open_row_menu(r),
+                )
+            )
+        table = ft.DataTable(
+            columns=[
+                ft.DataColumn(label=ft.Text("量", size=12)),
+                ft.DataColumn(label=ft.Text("数值", size=12), numeric=True),
+                ft.DataColumn(label=ft.Text("分数", size=12), numeric=True),
+                ft.DataColumn(label=ft.Text("单位", size=12)),
+                ft.DataColumn(label=ft.Text("依据", size=12)),
+            ],
+            rows=data_rows,
+            heading_row_height=36,
+            data_row_min_height=38,
+            data_row_max_height=56,
+            column_spacing=14,
+            horizontal_margin=6,
+            divider_thickness=0.4,
+        )
+        self._results_view.alignment = ft.MainAxisAlignment.START
+        self._results_view.controls = [ft.Row(scroll=ft.ScrollMode.AUTO, controls=[table])]
+
+    def _render_formula_choices(self, choices: dict, picks: dict) -> None:
+        controls: list[ft.Control] = []
+        for symbol, options in choices.items():
+            picked = picks.get(symbol)
+            selected = options[0][0]
+            for equation, _pretty, _value in options:
+                if picked and equation == picked:
+                    selected = equation
+                    break
+            for equation, pretty, _value in options:
+                is_selected = equation == selected
+                controls.append(
+                    ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=4, vertical=3),
+                        border_radius=8,
+                        ink=True,
+                        on_click=lambda _event, sym=symbol, eq=equation: self._on_result_choice(
+                            sym, eq
+                        ),
+                        content=ft.Row(
+                            spacing=8,
+                            controls=[
+                                self._radio_mark(is_selected),
+                                ft.Text(pretty, size=13, font_family=MONO, expand=True),
+                            ],
+                        ),
+                    )
+                )
+        self._formula_choice_host.controls = controls
+        self._formula_choice_host.visible = bool(controls)
+
+    def _show_outcome(self, outcome: Outcome, *, origin: str = "") -> None:
+        self._outcome = outcome
+        self._rows = list(outcome.rows)
+        self._render_formula_choices({}, {})
+        if outcome.error:
+            self._show_placeholder(outcome.error, error=True)
+            self._notes_text.value = origin
+            self._warnings_text.value = ""
+            self._warnings_text.visible = False
+            return
+        self._render_results_table()
+        warnings = "\n".join(outcome.warnings)
+        self._warnings_text.value = warnings
+        self._warnings_text.visible = bool(warnings)
+        self._notes_text.value = origin
+        self._render_formula_choices(outcome.choices, outcome.picks)
+
+    def _on_result_choice(self, symbol: str, equation: str) -> None:
+        result = self.controller.choose_formula(symbol, equation)
+        if result is not None:
+            self._apply_submit(result)
+
+    def _apply_submit(self, result: SubmitResult) -> None:
+        if result.outcome is None:
+            self._snack(result.status)
+            self.page.update()
+            return
+        self._show_outcome(result.outcome)
+        self._render_ambiguities(result.ambiguities)
+        self._refresh_preview()
+        if result.assignments_changed:
+            self._invalidate("assign")
+        if result.history_changed:
+            self._selected_history = None
+            self._invalidate("history")
+        self.page.update()
+
+    def _open_row_menu(self, row: ResultRow) -> None:
+        items: list[tuple[str, object, object]] = [
+            (
+                "复制数值",
+                ft.Icons.CONTENT_COPY,
+                lambda: self._copy(f"{row.decimal} {row.unit}".strip()),
+            ),
+            (
+                f"复制「{result_text(row)}」",
+                ft.Icons.CONTENT_COPY,
+                lambda: self._copy(result_text(row)),
+            ),
+            (
+                "复制全部结果",
+                ft.Icons.COPY_ALL,
+                lambda: self._copy(
+                    "\n".join(result_text(item, spaced=True) for item in self._rows)
+                ),
+            ),
+        ]
+        if row.dimension:
+            for unit in self.controller.units_for(row.dimension):
+                mark = "✓ " if unit == row.unit else "　"
+                items.append(
+                    (
+                        f"{mark}显示单位：{unit}",
+                        None,
+                        lambda u=unit: self._change_row_unit(row, u),
+                    )
+                )
+        items.append(("赋给字母…", ft.Icons.ABC, lambda: self._open_assign_dialog(row)))
+        self._show_sheet(result_text(row, spaced=True), items)
+
+    def _change_row_unit(self, row: ResultRow, unit: str) -> None:
+        if self.controller.edit_row_unit(row, unit):
+            self._render_results_table()
+            self.page.update()
+
+    def _open_assign_dialog(self, row: ResultRow) -> None:
+        default = (
+            row.symbol.lower()
+            if len(row.symbol) == 1 and row.symbol.isascii() and row.symbol.isalpha()
+            else ""
+        )
+        letter_field = ft.TextField(
+            value=default,
+            label="字母",
+            max_length=1,
+            counter="",
+            text_style=ft.TextStyle(font_family=MONO, size=15),
+            border_radius=10,
+            autofocus=True,
+        )
+        error_text = ft.Text("", size=12, color=ft.Colors.ERROR, visible=False)
+
+        def save(_event) -> None:
+            ok, message = self.controller.assign_letter(row, letter_field.value or "")
+            if not ok:
+                error_text.value = message
+                error_text.visible = True
+                self.page.update()
+                return
+            self.page.pop_dialog()
+            self._invalidate("assign")
+            self._snack(message)
+            self.page.update()
+
+        def cancel(_event) -> None:
+            self.page.pop_dialog()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            scrollable=True,
+            title=ft.Text(
+                f"把「{result_text(row)}」赋给哪个字母？",
+                size=16,
+            ),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                controls=[letter_field, error_text],
+            ),
+            actions=[
+                ft.TextButton(content="取消", on_click=cancel),
+                ft.FilledButton(content="确定", on_click=save),
+            ],
+        )
+        self.page.show_dialog(dialog)
+
+    # ==================================================================
+    # 历史页
+    # ==================================================================
+    def _build_history_page(self) -> None:
+        self._history_list = ft.ListView(expand=True, spacing=6, padding=ft.Padding.all(8))
+        self._history_hint = ft.Text("", size=12, color=ft.Colors.ON_SURFACE_VARIANT, expand=True)
+        self._history_clear = ft.TextButton(content="清空", on_click=self._confirm_clear_history)
+        self._history_empty = ft.Container(
+            expand=True,
+            alignment=ft.Alignment.CENTER,
+            padding=ft.Padding.all(16),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Icon(ft.Icons.HISTORY, size=36, color=ft.Colors.ON_SURFACE_VARIANT),
+                    ft.Text("暂无记录", size=13, color=ft.Colors.ON_SURFACE_VARIANT),
+                ],
+            ),
+        )
+        self._history_footer = ft.Container(
+            padding=ft.Padding.only(left=12, right=8, top=2, bottom=2),
+            content=ft.Row(
+                spacing=6,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[self._history_hint, self._history_clear],
+            ),
+        )
+        self._history_body = ft.Container(expand=True)
+        self._history_page = ft.Column(
+            expand=True,
+            spacing=0,
+            controls=[self._history_body, self._history_footer],
+        )
+
+    def _render_history(self) -> None:
+        entries = self.controller.history.entries
+        count = len(entries)
+        if not entries:
+            self._history_body.content = self._history_empty
+            self._history_footer.visible = False
+            return
+        self._history_footer.visible = True
+        self._history_hint.value = f"共 {count} 条"
+        self._history_clear.disabled = False
+        cards: list[ft.Control] = []
+        for entry in entries:
+            selected = entry is self._selected_history
+            if selected:
+                bgcolor = ft.Colors.SECONDARY_CONTAINER
+                border_color = ft.Colors.PRIMARY
+            elif not entry.ok:
+                bgcolor = ft.Colors.ERROR_CONTAINER
+                border_color = ft.Colors.ERROR
+            else:
+                bgcolor = ft.Colors.SURFACE_CONTAINER_LOW
+                border_color = ft.Colors.OUTLINE_VARIANT
+            summary_color = (
+                ft.Colors.ON_ERROR_CONTAINER if not entry.ok else ft.Colors.ON_SURFACE
+            )
+            cards.append(
+                ft.Container(
+                    bgcolor=bgcolor,
+                    border=ft.Border.all(1, border_color),
+                    border_radius=12,
+                    padding=ft.Padding.only(left=12, right=2, top=6, bottom=6),
+                    ink=True,
+                    on_click=lambda _event, item=entry: self._preview_history(item),
+                    on_long_press=lambda _event, item=entry: self._history_menu(item),
+                    content=ft.Row(
+                        spacing=4,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Column(
+                                expand=True,
+                                spacing=2,
+                                tight=True,
+                                controls=[
+                                    ft.Row(
+                                        spacing=6,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        controls=[
+                                            ft.Text(
+                                                entry.text,
+                                                size=14,
+                                                font_family=MONO,
+                                                max_lines=1,
+                                                overflow=ft.TextOverflow.ELLIPSIS,
+                                                expand=True,
+                                            ),
+                                            ft.Text(
+                                                entry.stamp,
+                                                size=11,
+                                                color=ft.Colors.ON_SURFACE_VARIANT,
+                                            ),
+                                        ],
+                                    ),
+                                    ft.Text(
+                                        entry.summary,
+                                        size=13,
+                                        color=summary_color,
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                    ),
+                                ],
+                            ),
+                            ft.IconButton(
+                                icon=ft.Icons.REFRESH,
+                                icon_size=18,
+                                tooltip="填入输入框并重算",
+                                padding=6,
+                                on_click=lambda _event, item=entry: self._replay_history(item),
+                            ),
+                        ],
+                    ),
+                )
+            )
+        self._history_list.controls = cards
+        self._history_body.content = self._history_list
+
+    def _preview_history(self, entry: HistoryEntry) -> None:
+        outcome = self.controller.show_history_entry(entry)
+        self._selected_history = entry
+        self._set_input_text(entry.text)
+        self._render_ambiguities([])
+        self._refresh_preview()
+        if outcome is not None:
+            stamp = entry.stamp
+            origin = f"历史记录 · {stamp}" if stamp else "历史记录"
+            self._show_outcome(outcome, origin=origin)
+        self._tab_dirty.add(0)
+        self._refresh_current_tab()
+        self.page.update()
+
+    def _replay_history(self, entry: HistoryEntry) -> None:
+        self._selected_history = entry
+        self._set_input_text(entry.text)
+        self._reset_input_choices()
+        self._apply_submit(self.controller.submit(entry.text))
+
+    def _history_menu(self, entry: HistoryEntry) -> None:
+        self._show_sheet(
+            entry.text,
+            [
+                ("在结果区显示", ft.Icons.VISIBILITY, lambda: self._preview_history(entry)),
+                ("填入输入框并重算", ft.Icons.REFRESH, lambda: self._replay_history(entry)),
+                ("复制算式", ft.Icons.CONTENT_COPY, lambda: self._copy(entry.text)),
+                ("复制结果", ft.Icons.CONTENT_COPY, lambda: self._copy(entry.summary)),
+                ("删除这条", ft.Icons.DELETE_OUTLINE, lambda: self._remove_history(entry)),
+                ("清空历史", ft.Icons.DELETE_SWEEP, self._confirm_clear_history),
+            ],
+        )
+
+    def _remove_history(self, entry: HistoryEntry) -> None:
+        if self.controller.history.remove(entry):
+            if self._selected_history is entry:
+                self._selected_history = None
+            self._invalidate("history")
+            self.page.update()
+
+    def _confirm_clear_history(self, _event=None) -> None:
+        if not self.controller.history.entries:
+            return
+
+        def do_clear() -> None:
+            self.controller.history.clear()
+            self._selected_history = None
+            self._invalidate("history")
+            self._snack("已清空历史记录。")
+            self.page.update()
+
+        self._confirm("清空历史", "将删除全部历史记录，无法恢复。是否继续？", do_clear, "清空")
+
+    # ==================================================================
+    # 常量变量页
+    # ==================================================================
+    def _build_assign_page(self) -> None:
+        self._const_rows = ft.Column(spacing=0, tight=True)
+        self._var_rows = ft.Column(spacing=0, tight=True)
+        self._var_letter = ft.TextField(
+            hint_text="字母",
+            width=58,
+            dense=True,
+            text_size=14,
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=10),
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.InputBorder.NONE,
+            border_radius=8,
+            max_length=1,
+            counter="",
+            on_change=self._on_letter_change,
+        )
+        self._var_value = ft.TextField(
+            hint_text="数值",
+            expand=True,
+            dense=True,
+            text_size=14,
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=10),
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.InputBorder.NONE,
+            border_radius=8,
+            keyboard_type=ft.KeyboardType.TEXT,
+            on_submit=self._on_add_variable,
+        )
+        self._var_unit = ft.TextField(
+            hint_text="单位",
+            width=62,
+            dense=True,
+            text_size=14,
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=10),
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.InputBorder.NONE,
+            border_radius=8,
+            on_submit=self._on_add_variable,
+        )
+        add_button = ft.FilledTonalButton(
+            content=ft.Text("添加", size=13),
+            height=42,
+            on_click=self._on_add_variable,
+            style=ft.ButtonStyle(
+                shape=ft.RoundedRectangleBorder(radius=8),
+                padding=ft.Padding.symmetric(horizontal=10, vertical=0),
+            ),
+        )
+        self._assign_page = ft.Column(
+            expand=True,
+            scroll=ft.ScrollMode.AUTO,
+            controls=[
+                ft.Container(
+                    padding=ft.Padding.only(left=12, right=12, top=8, bottom=12),
+                    content=ft.Column(
+                        spacing=4,
+                        tight=True,
+                        controls=[
+                            ft.Text(
+                                "常量",
+                                size=13,
+                                color=ft.Colors.PRIMARY,
+                            ),
+                            self._const_rows,
+                            ft.Container(height=6),
+                            ft.Row(
+                                spacing=6,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                controls=[
+                                    ft.Text(
+                                        "变量",
+                                        size=13,
+                                        color=ft.Colors.PRIMARY,
+                                        expand=True,
+                                    ),
+                                    ft.TextButton(
+                                        content="清空",
+                                        on_click=self._confirm_clear_assignments,
+                                    ),
+                                ],
+                            ),
+                            self._var_header(),
+                            self._var_rows,
+                            ft.Container(height=4),
+                            ft.Row(
+                                spacing=6,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                controls=[
+                                    self._var_letter,
+                                    self._var_value,
+                                    self._var_unit,
+                                    add_button,
+                                ],
+                            ),
+                        ],
+                    ),
+                )
+            ],
+        )
+
+    @staticmethod
+    def _var_header() -> ft.Control:
+        def cell(text: str, *, width=None, expand=None) -> ft.Control:
+            return ft.Text(
+                text,
+                size=12,
+                color=ft.Colors.ON_SURFACE_VARIANT,
+                width=width,
+                expand=expand,
+                text_align=ft.TextAlign.RIGHT if expand else None,
+            )
+
+        return ft.Row(
+            spacing=4,
+            controls=[
+                cell("字母", width=30),
+                cell("数值", expand=3),
+                cell("分数", expand=2),
+                cell("单位", width=48),
+                ft.Container(width=36),
+            ],
+        )
+
+    def _render_assign(self) -> None:
+        const_controls: list[ft.Control] = []
+        for symbol, name, value_text, unit in self.controller.constants():
+            const_controls.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=4, vertical=2),
+                    border_radius=8,
+                    ink=True,
+                    on_click=lambda _event, sym=symbol, val=value_text: self._open_constant_dialog(
+                        sym, val
+                    ),
+                    content=ft.Row(
+                        spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Text(
+                                symbol,
+                                size=14,
+                                font_family=MONO,
+                                width=32,
+                            ),
+                            ft.Text(
+                                name,
+                                size=14,
+                                expand=True,
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                            ft.Text(value_text, size=14, font_family=MONO),
+                            ft.Text(
+                                unit,
+                                size=13,
+                                width=46,
+                            ),
+                            ft.Icon(ft.Icons.EDIT, size=16, color=ft.Colors.ON_SURFACE_VARIANT),
+                        ],
+                    ),
+                )
+            )
+        self._const_rows.controls = const_controls
+
+        variables = self.controller.variables()
+        if not variables:
+            self._var_rows.controls = [
+                ft.Container(
+                    padding=ft.Padding.symmetric(vertical=8, horizontal=4),
+                    content=ft.Text(
+                        "暂无变量",
+                        size=13,
+                        color=ft.Colors.ON_SURFACE_VARIANT,
+                    ),
+                )
+            ]
+        else:
+            rows: list[ft.Control] = []
+            for item in variables:
+                value = item.display_value()
+                rows.append(
+                    ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=4, vertical=2),
+                        content=ft.Row(
+                            spacing=4,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Text(
+                                    item.letter,
+                                    size=14,
+                                    font_family=MONO,
+                                    width=30,
+                                ),
+                                ft.Text(
+                                    format_decimal(value),
+                                    size=14,
+                                    font_family=MONO,
+                                    expand=3,
+                                    text_align=ft.TextAlign.RIGHT,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                                ft.Text(
+                                    self.controller.fraction_of(value),
+                                    size=13,
+                                    font_family=MONO,
+                                    expand=2,
+                                    text_align=ft.TextAlign.RIGHT,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                                ft.Text(item.unit, size=13, width=48),
+                                ft.IconButton(
+                                    icon=ft.Icons.CLOSE,
+                                    icon_size=16,
+                                    tooltip="删除",
+                                    padding=4,
+                                    on_click=lambda _event, letter=item.letter: self._remove_variable(
+                                        letter
+                                    ),
+                                ),
+                            ],
+                        ),
+                    )
+                )
+            self._var_rows.controls = rows
+
+    def _on_letter_change(self, _event) -> None:
+        raw = self._var_letter.value or ""
+        lowered = raw.lower()
+        if lowered != raw:
+            self._var_letter.value = lowered
+            self._var_letter.update()
+
+    def _on_add_variable(self, _event=None) -> None:
+        ok, message = self.controller.add_variable(
+            self._var_letter.value or "",
+            self._var_value.value or "",
+            self._var_unit.value or "",
+        )
+        if not ok:
+            self._snack(message)
+            self.page.update()
+            return
+        self._var_letter.value = ""
+        self._var_value.value = ""
+        self._var_unit.value = ""
+        self._invalidate("assign")
+        self._snack(message)
+        self.page.update()
+
+    def _remove_variable(self, letter: str) -> None:
+        message = self.controller.remove_assignment(letter)
+        if message:
+            self._invalidate("assign")
+            self._snack(message)
+            self.page.update()
+
+    def _confirm_clear_assignments(self, _event=None) -> None:
+        if not self.controller.assigned:
+            return
+
+        def do_clear() -> None:
+            message = self.controller.clear_assignments()
+            self._invalidate("assign")
+            if message:
+                self._snack(message)
+            self.page.update()
+
+        self._confirm("清空变量", "将删除全部已设置的字母变量。是否继续？", do_clear, "清空")
+
+    def _open_constant_dialog(self, symbol: str, value_text: str) -> None:
+        library = get_library()
+        variable = library.variables.get(symbol)
+        if variable is None:
+            return
+        unit = library.default_unit(variable.dimension)
+        value_field = ft.TextField(
+            value=value_text,
+            label=f"数值（{unit}）",
+            text_style=ft.TextStyle(font_family=MONO, size=15),
+            border_radius=10,
+            autofocus=True,
+            keyboard_type=ft.KeyboardType.TEXT,
+        )
+        error_text = ft.Text("", size=12, color=ft.Colors.ERROR, visible=False)
+
+        def save(_event) -> None:
+            ok, message = self.controller.edit_constant(symbol, value_field.value or "")
+            if not ok:
+                error_text.value = message
+                error_text.visible = True
+                self.page.update()
+                return
+            self.page.pop_dialog()
+            self._invalidate("assign")
+            self._snack(message)
+            self.page.update()
+
+        def cancel(_event) -> None:
+            self.page.pop_dialog()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            scrollable=True,
+            title=ft.Text(f"修改常量 {symbol}", size=17),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                controls=[
+                    ft.Text(
+                        f"{variable.name}（{unit}），数值须大于 0",
+                        size=13,
+                    ),
+                    value_field,
+                    error_text,
+                ],
+            ),
+            actions=[
+                ft.TextButton(content="取消", on_click=cancel),
+                ft.FilledButton(content="保存", on_click=save),
+            ],
+        )
+        self.page.show_dialog(dialog)
+
+    # ==================================================================
+    # 公式页
+    # ==================================================================
+    def _build_formula_page(self) -> None:
+        self._formula_search = ft.TextField(
+            hint_text="搜索公式、符号或分类",
+            prefix_icon=ft.Icons.SEARCH,
+            dense=True,
+            text_size=14,
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.InputBorder.NONE,
+            border_radius=10,
+            autocorrect=False,
+            enable_suggestions=False,
+            on_change=self._on_formula_search,
+        )
+        self._formula_list = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=2, tight=False)
+        actions = ft.Row(
+            spacing=6,
+            controls=[
+                self._action_button("插入", lambda _event: self._insert_formula(self._formula_selected)),
+                self._action_button("复制", lambda _event: self._copy_formula(self._formula_selected)),
+                self._action_button("新增", self._open_add_formula_dialog),
+                self._action_button("删除", lambda _event: self._delete_formula(self._formula_selected)),
+            ],
+        )
+        self._formula_page = ft.Column(
+            expand=True,
+            spacing=6,
+            controls=[
+                ft.Container(padding=ft.Padding.only(left=8, right=8, top=8), content=self._formula_search),
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=8),
+                    expand=True,
+                    content=self._formula_list,
+                ),
+                ft.Container(
+                    padding=ft.Padding.only(left=8, right=8, top=2, bottom=8),
+                    content=actions,
+                ),
+            ],
+        )
+
+    def _on_formula_search(self, _event) -> None:
+        self._render_formulas()
+        self.page.update()
+
+    def _render_formulas(self) -> None:
+        keyword = (self._formula_search.value or "").strip()
+        groups = self.controller.formula_groups(keyword)
+        selected = self._formula_selected
+        if selected is not None and not any(
+            any(formula is selected for formula in formulas) for _category, formulas in groups
+        ):
+            self._formula_selected = None
+            selected = None
+        controls: list[ft.Control] = []
+        if not groups:
+            controls.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(vertical=24),
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Text(
+                        f"没有匹配「{keyword}」的公式" if keyword else "暂无公式",
+                        size=13,
+                        color=ft.Colors.ON_SURFACE_VARIANT,
+                    ),
+                )
+            )
+        for category, formulas in groups:
+            controls.append(
+                ft.Container(
+                    padding=ft.Padding.only(left=6, top=8, bottom=2),
+                    content=ft.Text(
+                        category,
+                        size=12,
+                        color=ft.Colors.PRIMARY,
+                    ),
+                )
+            )
+            for formula in formulas:
+                is_selected = formula is selected
+                controls.append(
+                    ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=8, vertical=7),
+                        border_radius=8,
+                        bgcolor=ft.Colors.SECONDARY_CONTAINER if is_selected else ft.Colors.TRANSPARENT,
+                        ink=True,
+                        on_click=lambda _event, item=formula: self._select_formula(item),
+                        on_long_press=lambda _event, item=formula: self._formula_menu(item),
+                        content=ft.Row(
+                            spacing=8,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Text(
+                                    formula.pretty,
+                                    size=14,
+                                    font_family=MONO,
+                                    expand=True,
+                                ),
+                                ft.Text(
+                                    formula.name,
+                                    size=12,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                            ],
+                        ),
+                    )
+                )
+        self._formula_list.controls = controls
+
+    def _select_formula(self, formula: Formula) -> None:
+        self._formula_selected = formula
+        self._tab_dirty.add(2)
+        self._render_formulas()
+        self.page.update()
+
+    def _formula_menu(self, formula: Formula) -> None:
+        self._formula_selected = formula
+        self._render_formulas()
+        self._show_sheet(
+            formula.pretty,
+            [
+                ("插入公式", ft.Icons.INPUT, lambda: self._insert_formula(formula)),
+                ("只填求解目标", ft.Icons.FLAG, lambda: self._use_formula(formula)),
+                ("复制等式", ft.Icons.CONTENT_COPY, lambda: self._copy_formula(formula)),
+                ("新增公式…", ft.Icons.ADD, self._open_add_formula_dialog),
+                ("删除这条公式", ft.Icons.DELETE_OUTLINE, lambda: self._delete_formula(formula)),
+            ],
+        )
+
+    def _insert_formula(self, formula: Formula | None) -> None:
+        if formula is None:
+            self._snack("请先点选一条公式。")
+            self.page.update()
+            return
+        self._set_input_text(self.controller.formula_input(self._input.value or "", formula))
+        self._reset_input_choices()
+        self._refresh_preview()
+        self._snack(f"已插入 {formula.pretty}，请补充已知量后按回车键。")
+        self.page.update()
+
+    def _use_formula(self, formula: Formula | None) -> None:
+        if formula is None:
+            self._snack("请先点选一条公式。")
+            self.page.update()
+            return
+        target = formula.symbols[0] if formula.symbols else ""
+        self._set_input_text(self.controller.formula_target_input(self._input.value or "", formula))
+        self._reset_input_choices()
+        self._refresh_preview()
+        self._snack(f"已填入求解目标 {target}（{formula.pretty}），请补充已知量后按回车键。")
+        self.page.update()
+
+    def _copy_formula(self, formula: Formula | None) -> None:
+        if formula is None:
+            self._snack("请先点选一条公式。")
+            self.page.update()
+            return
+        self._copy(formula.equation)
+
+    def _open_add_formula_dialog(self, _event=None) -> None:
+        library = get_library()
+        categories = list(library.categories) or ["自定义"]
+        name_field = ft.TextField(
+            hint_text="名称，例如：机械能",
+            border_radius=10,
+            dense=True,
+            text_size=14,
+        )
+        category_field = ft.TextField(
+            value=categories[0],
+            hint_text="分类",
+            border_radius=10,
+            dense=True,
+            text_size=14,
+        )
+        equation_field = ft.TextField(
+            hint_text="等式，例如：E = m * v^2 / 2",
+            border_radius=10,
+            dense=True,
+            text_size=14,
+            text_style=ft.TextStyle(font_family=MONO, size=14),
+            autocorrect=False,
+            enable_suggestions=False,
+        )
+        note_field = ft.TextField(
+            hint_text="备注（可选）",
+            border_radius=10,
+            dense=True,
+            text_size=14,
+        )
+        error_text = ft.Text("", size=12, color=ft.Colors.ERROR, visible=False)
+
+        def save(_event) -> None:
+            ok, message = self.controller.add_formula(
+                {
+                    "name": name_field.value or "",
+                    "category": category_field.value or "",
+                    "equation": equation_field.value or "",
+                    "note": note_field.value or "",
+                }
+            )
+            if not ok:
+                error_text.value = message
+                error_text.visible = True
+                self.page.update()
+                return
+            self.page.pop_dialog()
+            self._reload_unit_dimensions()
+            self._invalidate("formula", "unit")
+            self._snack(message)
+            self.page.update()
+
+        def cancel(_event) -> None:
+            self.page.pop_dialog()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            scrollable=True,
+            title=ft.Text("新增公式", size=17),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                controls=[
+                    name_field,
+                    category_field,
+                    equation_field,
+                    note_field,
+                    error_text,
+                ],
+            ),
+            actions=[
+                ft.TextButton(content="取消", on_click=cancel),
+                ft.FilledButton(content="保存", on_click=save),
+            ],
+        )
+        self.page.show_dialog(dialog)
+
+    def _delete_formula(self, formula: Formula | None) -> None:
+        if formula is None:
+            self._snack("请先点选一条公式。")
+            self.page.update()
+            return
+
+        def do_delete() -> None:
+            ok, message = self.controller.delete_formula(formula)
+            if not ok:
+                self._snack(message)
+                self.page.update()
+                return
+            if self._formula_selected is formula:
+                self._formula_selected = None
+            self._reload_unit_dimensions()
+            self._invalidate("formula", "unit")
+            self._snack(message)
+            self.page.update()
+
+        self._confirm("删除公式", f"确认删除公式「{formula.name}」？", do_delete, "删除")
+
+    # ==================================================================
+    # 单位页
+    # ==================================================================
+    def _build_unit_page(self) -> None:
+        self._dim_dropdown = ft.Dropdown(
+            dense=True,
+            text_size=13,
+            text_style=ft.TextStyle(size=13, weight=ft.FontWeight.NORMAL),
+            border_radius=10,
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.InputBorder.NONE,
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            expand=3,
+            options=[],
+            on_select=self._on_dimension_change,
+        )
+        self._unit_value_field = ft.TextField(
+            value="1",
+            width=78,
+            dense=True,
+            text_size=14,
+            text_style=ft.TextStyle(font_family=MONO, size=14),
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=10),
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.InputBorder.NONE,
+            border_radius=10,
+            on_change=self._on_unit_value_change,
+        )
+        self._unit_dropdown = ft.Dropdown(
+            dense=True,
+            text_size=13,
+            text_style=ft.TextStyle(size=13, weight=ft.FontWeight.NORMAL),
+            border_radius=10,
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border=ft.InputBorder.NONE,
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            expand=2,
+            options=[],
+            on_select=self._on_unit_change,
+        )
+        self._unit_list = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=0, tight=False)
+        actions = ft.Row(
+            spacing=6,
+            controls=[
+                self._action_button("插入", self._insert_selected_unit),
+                self._action_button("复制", self._copy_selected_unit),
+                self._action_button("新增", self._open_add_unit_dialog),
+                self._action_button("删除", self._delete_selected_unit),
+            ],
+        )
+        self._unit_page = ft.Column(
+            expand=True,
+            spacing=6,
+            controls=[
+                ft.Container(
+                    padding=ft.Padding.only(left=8, right=8, top=8),
+                    content=ft.Row(
+                        spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[self._dim_dropdown, self._unit_value_field, self._unit_dropdown],
+                    ),
+                ),
+                ft.Container(padding=ft.Padding.symmetric(horizontal=8), expand=True, content=self._unit_list),
+                ft.Container(
+                    padding=ft.Padding.only(left=8, right=8, top=2, bottom=8),
+                    content=actions,
+                ),
+            ],
+        )
+        self._reload_unit_dimensions(render=False)
+
+    def _reload_unit_dimensions(self, *, render: bool = True) -> None:
+        dims = self.controller.dimension_items()
+        names = [name for _key, name in dims]
+        keys = [key for key, _name in dims]
+        if self._unit_dim not in keys:
+            self._unit_dim = keys[0] if keys else ""
+            self._unit_name = self.controller.default_unit(self._unit_dim)
+            self._unit_sel = None
+        self._dim_dropdown.options = [ft.DropdownOption(text=name) for name in names]
+        self._dim_dropdown.value = self.controller.dimension_name(self._unit_dim)
+        units = self.controller.units_for(self._unit_dim)
+        if self._unit_name not in units:
+            self._unit_name = self.controller.default_unit(self._unit_dim) or (units[0] if units else "")
+            self._unit_sel = None
+        self._unit_dropdown.options = [ft.DropdownOption(text=unit) for unit in units]
+        self._unit_dropdown.value = self._unit_name
+        if render:
+            self._render_units()
+
+    def _on_dimension_change(self, event) -> None:
+        name = event.control.value
+        self._unit_dim = self.controller.dimension_key(name)
+        self._unit_name = self.controller.default_unit(self._unit_dim)
+        self._unit_sel = None
+        self._reload_unit_dimensions(render=False)
+        self._render_units()
+        self.page.update()
+
+    def _on_unit_change(self, event) -> None:
+        self._unit_name = event.control.value
+        self._render_units()
+        self.page.update()
+
+    def _on_unit_value_change(self, _event) -> None:
+        self._render_units()
+        self.page.update()
+
+    def _render_units(self) -> None:
+        rows = self.controller.unit_rows(
+            self._unit_dim, self._unit_value_field.value or "1", self._unit_name
+        )
+        self._unit_rows = rows
+        if self._unit_sel is not None:
+            row_index, col_index = self._unit_sel
+            if row_index >= len(rows) or col_index > 2:
+                self._unit_sel = None
+        controls: list[ft.Control] = []
+
+        def header_cell(text: str, *, width=None, expand=None, align=None) -> ft.Control:
+            return ft.Container(
+                padding=ft.Padding.symmetric(horizontal=4, vertical=6),
+                width=width,
+                expand=expand,
+                alignment=align,
+                content=ft.Text(
+                    text,
+                    size=12,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                    text_align=ft.TextAlign.RIGHT if align == ft.Alignment.CENTER_RIGHT else None,
+                ),
+            )
+
+        controls.append(
+            ft.Row(
+                spacing=4,
+                controls=[
+                    header_cell("单位", width=68),
+                    header_cell("该数值", width=92, align=ft.Alignment.CENTER_RIGHT),
+                    header_cell("换算关系", expand=True),
+                ],
+            )
+        )
+        controls.append(self._divider())
+        if not rows:
+            controls.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(vertical=24),
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Text("暂无单位", size=13, color=ft.Colors.ON_SURFACE_VARIANT),
+                )
+            )
+        for row_index, (unit, value_text, relation) in enumerate(rows):
+            cells: list[ft.Control] = []
+            for col_index in range(3):
+                selected = self._unit_sel == (row_index, col_index)
+                if col_index == 0:
+                    cell = ft.Container(
+                        width=68,
+                        padding=ft.Padding.symmetric(horizontal=6, vertical=9),
+                        border_radius=8,
+                        alignment=ft.Alignment.CENTER_LEFT,
+                        content=ft.Text(
+                            unit,
+                            size=13,
+                            font_family=MONO,
+                            color=ft.Colors.PRIMARY
+                            if unit == self._unit_name
+                            else ft.Colors.ON_SURFACE,
+                        ),
+                    )
+                elif col_index == 1:
+                    cell = ft.Container(
+                        width=92,
+                        padding=ft.Padding.symmetric(horizontal=6, vertical=9),
+                        border_radius=8,
+                        alignment=ft.Alignment.CENTER_RIGHT,
+                        content=ft.Text(
+                            value_text,
+                            size=13,
+                            font_family=MONO,
+                            text_align=ft.TextAlign.RIGHT,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                    )
+                else:
+                    cell = ft.Container(
+                        expand=True,
+                        padding=ft.Padding.symmetric(horizontal=6, vertical=9),
+                        border_radius=8,
+                        alignment=ft.Alignment.CENTER_LEFT,
+                        content=ft.Text(
+                            relation,
+                            size=13,
+                            max_lines=2,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                    )
+                cell.bgcolor = ft.Colors.SECONDARY_CONTAINER if selected else ft.Colors.TRANSPARENT
+                cell.ink = True
+                cell.on_click = lambda _event, r=row_index, c=col_index: self._select_unit_cell(r, c)
+                cells.append(cell)
+            controls.append(ft.Row(spacing=4, controls=cells))
+        self._unit_list.controls = controls
+
+    def _select_unit_cell(self, row: int, column: int) -> None:
+        self._unit_sel = (row, column)
+        self._render_units()
+        self.page.update()
+
+    def _selected_unit_symbol(self) -> str | None:
+        if self._unit_sel is None:
+            return None
+        row, _col = self._unit_sel
+        if row >= len(self._unit_rows):
+            return None
+        return self._unit_rows[row][0]
+
+    def _selected_unit_cell_text(self) -> str:
+        if self._unit_sel is None:
+            if not self._unit_rows:
+                return ""
+            return self._unit_rows[0][0]
+        row, col = self._unit_sel
+        if row >= len(self._unit_rows):
+            return ""
+        unit, value_text, relation = self._unit_rows[row]
+        return (unit, value_text, relation)[col]
+
+    def _insert_selected_unit(self, _event=None) -> None:
+        symbol = self._selected_unit_symbol() or self._unit_name
+        if not symbol:
+            return
+        text = self._input.value or ""
+        position = self._cursor_position(text)
+        new_text = text[:position] + symbol + text[position:]
+        self._input.value = new_text
+        cursor = position + len(symbol)
+        self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
+        self._reset_input_choices()
+        self._refresh_preview()
+        self._snack(f"已插入单位 {symbol}。")
+        self.page.update()
+
+    def _copy_selected_unit(self, _event=None) -> None:
+        text = self._selected_unit_cell_text()
+        if text:
+            self._copy(text)
+
+    def _open_add_unit_dialog(self, _event=None) -> None:
+        symbol_field = ft.TextField(
+            hint_text="单位，例如：mm/s",
+            border_radius=10,
+            dense=True,
+            text_size=14,
+            text_style=ft.TextStyle(font_family=MONO, size=14),
+        )
+        dims = self.controller.dimension_items()
+        default_name = self.controller.dimension_name(self._unit_dim) if self._unit_dim else (dims[0][1] if dims else "")
+        dim_dropdown = ft.Dropdown(
+            label="量纲",
+            value=default_name,
+            options=[ft.DropdownOption(text=name) for _key, name in dims],
+            dense=True,
+            text_size=14,
+            text_style=ft.TextStyle(size=14, weight=ft.FontWeight.NORMAL),
+            label_style=ft.TextStyle(size=14, weight=ft.FontWeight.NORMAL),
+            border_radius=10,
+        )
+        factor_field = ft.TextField(
+            value="1",
+            label="换算系数",
+            border_radius=10,
+            dense=True,
+            text_size=14,
+            text_style=ft.TextStyle(font_family=MONO, size=14),
+        )
+        tip_text = ft.Text("", size=13)
+        error_text = ft.Text("", size=12, color=ft.Colors.ERROR, visible=False)
+
+        def update_tip(_event=None) -> None:
+            key = self.controller.dimension_key(dim_dropdown.value or default_name)
+            base = self.controller.default_unit(key)
+            symbol = (symbol_field.value or "").strip() or "新单位"
+            factor = (factor_field.value or "").strip() or "1"
+            tip_text.value = f"1 {symbol} = {factor} {base}"
+
+        def on_dropdown(_event) -> None:
+            update_tip()
+            self.page.update()
+
+        symbol_field.on_change = lambda _event: (update_tip(), self.page.update())
+        factor_field.on_change = lambda _event: (update_tip(), self.page.update())
+        dim_dropdown.on_select = on_dropdown
+        update_tip()
+
+        def save(_event) -> None:
+            key = self.controller.dimension_key(dim_dropdown.value or default_name)
+            ok, message = self.controller.add_unit(
+                {
+                    "symbol": symbol_field.value or "",
+                    "dimension": key,
+                    "factor": factor_field.value or "",
+                }
+            )
+            if not ok:
+                error_text.value = message
+                error_text.visible = True
+                self.page.update()
+                return
+            self.page.pop_dialog()
+            self._unit_sel = None
+            self._reload_unit_dimensions(render=False)
+            self._invalidate("unit")
+            self._snack(message)
+            self.page.update()
+
+        def cancel(_event) -> None:
+            self.page.pop_dialog()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            scrollable=True,
+            title=ft.Text("新增单位", size=17),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                controls=[symbol_field, dim_dropdown, factor_field, tip_text, error_text],
+            ),
+            actions=[
+                ft.TextButton(content="取消", on_click=cancel),
+                ft.FilledButton(content="保存", on_click=save),
+            ],
+        )
+        self.page.show_dialog(dialog)
+
+    def _delete_selected_unit(self, _event=None) -> None:
+        symbol = self._selected_unit_symbol()
+        if not symbol:
+            self._snack("请先点选单位表里要删除的那一行。")
+            self.page.update()
+            return
+        allowed, message = self.controller.unit_delete_warning(symbol)
+        if not allowed:
+            if message.startswith("该量纲"):
+                self._snack(message)
+                self.page.update()
+            else:
+                self._confirm("无法删除", message, lambda: None)
+            return
+
+        def do_delete() -> None:
+            ok, result_message = self.controller.delete_unit(symbol)
+            if not ok:
+                self._snack(result_message)
+                self.page.update()
+                return
+            self._unit_sel = None
+            self._reload_unit_dimensions(render=False)
+            self._invalidate("unit")
+            self._snack(result_message)
+            self.page.update()
+
+        self._confirm("删除单位", message, do_delete, "删除")
+
+    # ==================================================================
+    # 设置页（整屏视图）
+    # ==================================================================
+    def _page_header(self, title: str, on_back) -> ft.Control:
+        return ft.Container(
+            padding=ft.Padding.only(left=4, right=4, top=4, bottom=4),
+            content=ft.Row(
+                spacing=0,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.IconButton(
+                        icon=ft.Icons.ARROW_BACK,
+                        tooltip="返回",
+                        on_click=on_back,
+                    ),
+                    ft.Text(
+                        title,
+                        size=18,
+                        expand=True,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                    ft.Container(width=48),
+                ],
+            ),
+        )
+
+    def _info_text(self, name: str, value: str, *, link: bool = False) -> ft.Control:
+        if link:
+            # Text.on_tap 只在 selectable=True 时生效，这里用可点击容器包一层
+            value_control: ft.Control = ft.Container(
+                content=ft.Text(
+                    value,
+                    size=13,
+                    color=ft.Colors.PRIMARY,
+                    selectable=False,
+                ),
+                expand=True,
+                padding=ft.Padding.symmetric(vertical=4),
+                border_radius=6,
+                ink=True,
+                on_click=lambda _event, url=value: self._open_url(url),
+            )
+        else:
+            value_control = ft.Container(
+                content=ft.Text(value, size=13, color=ft.Colors.ON_SURFACE),
+                expand=True,
+            )
+        return ft.Row(
+            spacing=4,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Text(name, size=13, color=ft.Colors.ON_SURFACE_VARIANT),
+                value_control,
+            ],
+        )
+
+    def _section_title(self, text: str) -> ft.Control:
+        return ft.Text(text, size=13, color=ft.Colors.PRIMARY)
+
+    def _build_settings_view(self) -> ft.View:
+        self._update_hint = ft.Text(
+            "",
+            size=12,
+            color=ft.Colors.ON_SURFACE_VARIANT,
+            visible=False,
+        )
+        auto_switch = ft.Switch(
+            label="自动更新",
+            value=bool(self.controller.setting("auto_update", True)),
+            on_change=self._on_auto_update_change,
+        )
+
+        def check_update(_event) -> None:
+            if self._update_hint is None:
+                return
+            self._update_hint.value = f"当前版本 {__version__}，未配置在线更新。"
+            self._update_hint.visible = True
+            self.page.update()
+            self.page.run_task(self._hide_update_hint_later)
+
+        content_controls: list[ft.Control] = []
+        for name, value in (
+            ("问题反馈到", FEEDBACK_EMAIL),
+            ("项目网址", PROJECT_URL),
+            ("Github 项目", GITHUB_URL),
+        ):
+            if value:
+                content_controls.append(
+                    self._info_text(name + "：", value, link=value.startswith(("http://", "https://")))
+                )
+        if content_controls:
+            content_controls.append(self._divider())
+
+        content_controls.extend(
+            [
+                self._section_title("版本与更新"),
+                ft.Row(
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Text(
+                            f"Physics Calculation 版本：{__version__}",
+                            size=13,
+                            expand=True,
+                        ),
+                        ft.FilledTonalButton(
+                            content=ft.Text("检查更新", size=13),
+                            height=38,
+                            on_click=check_update,
+                            style=ft.ButtonStyle(
+                                shape=ft.RoundedRectangleBorder(radius=10),
+                                padding=ft.Padding.symmetric(horizontal=12, vertical=0),
+                            ),
+                        ),
+                    ],
+                ),
+                auto_switch,
+                self._update_hint,
+                self._divider(),
+                self._section_title("数据目录"),
+                ft.Text(
+                    str(storage.user_dir()),
+                    size=12,
+                    font_family=MONO,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                    selectable=True,
+                ),
+                ft.Row(
+                    spacing=8,
+                    controls=[
+                        ft.OutlinedButton(
+                            content=ft.Text("重新加载", size=13),
+                            height=40,
+                            expand=True,
+                            on_click=self._on_reload_data,
+                            style=ft.ButtonStyle(
+                                shape=ft.RoundedRectangleBorder(radius=10),
+                                padding=ft.Padding.symmetric(horizontal=6, vertical=0),
+                            ),
+                        ),
+                        ft.OutlinedButton(
+                            content=ft.Text("用内置数据覆盖", size=13),
+                            height=40,
+                            expand=True,
+                            on_click=self._on_reset_data,
+                            style=ft.ButtonStyle(
+                                shape=ft.RoundedRectangleBorder(radius=10),
+                                padding=ft.Padding.symmetric(horizontal=6, vertical=0),
+                            ),
+                        ),
+                    ],
+                ),
+                self._divider(),
+                self._section_title("编辑数据"),
+            ]
+        )
+        for key in ("formulas", "units", "variables"):
+            filename = storage.FILES[key]
+            content_controls.append(
+                ft.Row(
+                    controls=[
+                        ft.OutlinedButton(
+                            content=ft.Text(f"编辑 {filename}", size=13),
+                            height=42,
+                            expand=True,
+                            on_click=lambda _event, name=key: self._navigate(f"/edit/{name}"),
+                            style=ft.ButtonStyle(
+                                shape=ft.RoundedRectangleBorder(radius=10),
+                                padding=ft.Padding.symmetric(horizontal=10, vertical=0),
+                            ),
+                        )
+                    ]
+                )
+            )
+        if CREDITS:
+            content_controls.extend([self._divider(), self._info_text("署名：", CREDITS)])
+        content_controls.append(ft.Container(height=16))
+
+        return ft.View(
+            route="/settings",
+            padding=0,
+            spacing=0,
+            bgcolor=ft.Colors.SURFACE,
+            controls=[
+                ft.SafeArea(
+                    expand=True,
+                    avoid_intrusions_top=True,
+                    avoid_intrusions_bottom=True,
+                    avoid_intrusions_left=False,
+                    avoid_intrusions_right=False,
+                    content=ft.Column(
+                        expand=True,
+                        spacing=0,
+                        controls=[
+                            self._page_header("设置", self._go_back),
+                            self._divider(),
+                            ft.Container(
+                                expand=True,
+                                padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+                                content=ft.Column(
+                                    expand=True,
+                                    scroll=ft.ScrollMode.AUTO,
+                                    spacing=10,
+                                    controls=content_controls,
+                                ),
+                            ),
+                        ],
+                    ),
+                )
+            ],
+        )
+
+    def _on_auto_update_change(self, event) -> None:
+        self.controller.set_setting("auto_update", bool(event.control.value))
+
+    async def _hide_update_hint_later(self) -> None:
+        await asyncio.sleep(4)
+        if self._update_hint is None:
+            return
+        try:
+            self._update_hint.visible = False
+            self.page.update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_reload_data(self, _event) -> None:
+        ok, message = self.controller.reload_data()
+        if not ok:
+            self._snack(f"数据有误：{message}")
+            self.page.update()
+            return
+        self._after_data_changed()
+        self._snack(message)
+        self.page.update()
+
+    def _on_reset_data(self, _event) -> None:
+        def do_reset() -> None:
+            ok, message = self.controller.reset_data()
+            if not ok:
+                self._snack(f"恢复失败：{message}")
+                self.page.update()
+                return
+            self._after_data_changed()
+            self._snack(message)
+            self.page.update()
+
+        self._confirm(
+            "使用内置数据覆盖",
+            "将用内置数据覆盖用户数据目录中的 JSON 文件，界面中的修改将会丢失。是否继续？",
+            do_reset,
+            "覆盖",
+        )
+
+    def _after_data_changed(self) -> None:
+        self._formula_selected = None
+        self._reload_unit_dimensions(render=False)
+        self._render_formulas()
+        self._render_units()
+        self._render_assign()
+        self._tab_dirty.clear()
+        self._render_history()
+
+    # ==================================================================
+    # JSON 编辑页（整屏视图）
+    # ==================================================================
+    def _build_editor_view(self, name: str) -> ft.View:
+        self._editor_name = name
+        filename = storage.FILES.get(name, name)
+        content, error = self.controller.json_text(name)
+        self._editor_field = ft.TextField(
+            value=content or "",
+            multiline=True,
+            min_lines=12,
+            max_lines=None,
+            expand=True,
+            text_style=ft.TextStyle(font_family=MONO, size=13, color=ft.Colors.ON_SURFACE),
+            border=ft.InputBorder.NONE,
+            filled=True,
+            fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
+            border_radius=10,
+            content_padding=ft.Padding.all(12),
+            autocorrect=False,
+            enable_suggestions=False,
+            capitalization=ft.TextCapitalization.NONE,
+            keyboard_type=ft.KeyboardType.MULTILINE,
+            on_change=self._on_editor_change,
+        )
+        self._editor_message = ft.Text(
+            error or "",
+            size=12,
+            color=ft.Colors.ERROR if error else ft.Colors.ON_SURFACE_VARIANT,
+            visible=bool(error),
+            expand=True,
+        )
+
+        def save(_event) -> None:
+            if self._editor_field is None or self._editor_message is None or self._editor_name is None:
+                return
+            ok, message = self.controller.save_json_text(
+                self._editor_name, self._editor_field.value or ""
+            )
+            self._editor_message.value = message
+            self._editor_message.color = ft.Colors.PRIMARY if ok else ft.Colors.ERROR
+            self._editor_message.visible = True
+            if ok:
+                self._after_data_changed()
+            self.page.update()
+            if ok:
+                self._snack(message)
+
+        return ft.View(
+            route=f"/edit/{name}",
+            padding=0,
+            spacing=0,
+            bgcolor=ft.Colors.SURFACE,
+            controls=[
+                ft.SafeArea(
+                    expand=True,
+                    avoid_intrusions_top=True,
+                    avoid_intrusions_bottom=True,
+                    avoid_intrusions_left=False,
+                    avoid_intrusions_right=False,
+                    content=ft.Column(
+                        expand=True,
+                        spacing=0,
+                        controls=[
+                            self._page_header(f"编辑 {filename}", self._go_back),
+                            self._divider(),
+                            ft.Container(
+                                expand=True,
+                                padding=ft.Padding.only(left=8, right=8, top=8),
+                                content=self._editor_field,
+                            ),
+                            ft.Container(
+                                padding=ft.Padding.only(left=12, right=8, top=6, bottom=8),
+                                content=ft.Row(
+                                    spacing=8,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        self._editor_message,
+                                        ft.FilledButton(
+                                            content=ft.Text("保存", size=14),
+                                            height=44,
+                                            on_click=save,
+                                        ),
+                                    ],
+                                ),
+                            ),
+                        ],
+                    ),
+                )
+            ],
+        )
+
+    def _on_editor_change(self, _event) -> None:
+        if self._editor_message is not None and self._editor_message.visible:
+            self._editor_message.visible = False
+
+    # ==================================================================
+    # 语法说明页（整屏视图）
+    # ==================================================================
+    def _build_help_view(self) -> ft.View:
+        return ft.View(
+            route="/help",
+            padding=0,
+            spacing=0,
+            bgcolor=ft.Colors.SURFACE,
+            controls=[
+                ft.SafeArea(
+                    expand=True,
+                    avoid_intrusions_top=True,
+                    avoid_intrusions_bottom=True,
+                    avoid_intrusions_left=False,
+                    avoid_intrusions_right=False,
+                    content=ft.Column(
+                        expand=True,
+                        spacing=0,
+                        controls=[
+                            self._page_header("语法说明", self._go_back),
+                            self._divider(),
+                            ft.Container(
+                                expand=True,
+                                padding=ft.Padding.symmetric(horizontal=16, vertical=8),
+                                content=ft.Column(
+                                    expand=True,
+                                    scroll=ft.ScrollMode.AUTO,
+                                    controls=[
+                                        ft.Markdown(
+                                            value=HELP_MARKDOWN,
+                                            selectable=False,
+                                            extension_set=ft.MarkdownExtensionSet.GITHUB_FLAVORED,
+                                        ),
+                                        ft.Container(height=12),
+                                    ],
+                                ),
+                            ),
+                            ft.Container(
+                                padding=ft.Padding.only(left=16, right=16, top=6, bottom=10),
+                                content=ft.Row(
+                                    controls=[
+                                        ft.FilledButton(
+                                            content=ft.Text("知道了", size=14),
+                                            height=46,
+                                            expand=True,
+                                            on_click=self._go_back,
+                                        )
+                                    ]
+                                ),
+                            ),
+                        ],
+                    ),
+                )
+            ],
+        )
+
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+def main(page: ft.Page | None = None) -> None:
+    """``flet run`` / ``python run_mobile.py`` / Android 打包共用的入口。"""
+    configure_data_dir()
+
+    def _start(target: ft.Page) -> None:
+        MobileApp(target).start()
+
+    if page is None:
+        ft.run(_start)
+    else:
+        _start(page)
+
+
+if __name__ == "__main__":
+    main()
