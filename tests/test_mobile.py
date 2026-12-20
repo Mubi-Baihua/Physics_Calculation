@@ -692,6 +692,48 @@ def test_app_mobile_progress_and_cancel_if_flet_available() -> None:
         check(len(page2.dialogs) == 0, "取消后不弹安装确认")
 
 
+def test_app_editor_save_button_pinned_right_if_flet_available() -> None:
+    """JSON 编辑页：消息区用可扩展的占位容器，保存按钮无论有没有提示都在右端。"""
+    try:
+        import flet as ft
+    except ImportError:
+        print("  skip test_app_editor_save_button_pinned_right_if_flet_available（未安装 flet）")
+        return
+
+    from physics_calc.mobile.app import MobileApp
+
+    class FakePage:
+        height = 800
+        width = 400
+
+        def update(self, *controls) -> None:
+            pass
+
+    app = MobileApp(FakePage())
+    view = app._build_editor_view("units")
+    column = view.controls[0].content
+    footer = column.controls[3].content
+    check(isinstance(footer, ft.Row), "编辑页底部是横排布局")
+    check(len(footer.controls) == 2, "底部只有消息占位与保存按钮")
+    slot, button = footer.controls
+    check(isinstance(slot, ft.Container) and slot.expand is True, "消息放在可扩展容器里占满剩余宽度")
+    check(slot.content is app._editor_message, "占位容器里是编辑提示文本")
+    check(app._editor_message.visible is False, "没有提示时消息隐藏")
+    check(isinstance(button, ft.FilledButton) and button.content.value == "保存", "保存按钮始终是右端第二项")
+    check(button.on_click is not None, "保存按钮绑定保存回调")
+
+    # 点击保存：结果只显示在左侧提示文字，不再弹出 SnackBar
+    snacks: list[str] = []
+    app._snack = lambda message: snacks.append(message)  # type: ignore[method-assign]
+    app._after_data_changed = lambda: None  # type: ignore[method-assign]
+    app.controller.save_json_text = lambda name, content: (True, "units.json 已保存。")  # type: ignore[method-assign]
+    app._editor_field.value = app._editor_field.value or ""
+    button.on_click(None)
+    check(snacks == [], f"保存成功不弹提示：{snacks}")
+    check(app._editor_message.visible is True and "已保存" in app._editor_message.value, "成功信息留在原位")
+    check(app._editor_message.color == ft.Colors.PRIMARY, "成功信息用主色显示")
+
+
 def main() -> int:
     for function in (
         test_normalize_name,
@@ -702,6 +744,7 @@ def main() -> int:
         test_variable_persistence,
         test_app_cursor_insertion_if_flet_available,
         test_app_reuses_existing_update_installer_if_flet_available,
+        test_app_editor_save_button_pinned_right_if_flet_available,
         test_app_mobile_progress_and_cancel_if_flet_available,
         test_formula_and_unit_tables,
         test_json_editing,

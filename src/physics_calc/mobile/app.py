@@ -3046,7 +3046,6 @@ class MobileApp:
             size=12,
             color=ft.Colors.ERROR if error else ft.Colors.ON_SURFACE_VARIANT,
             visible=bool(error),
-            expand=True,
         )
 
         def save(_event) -> None:
@@ -3061,8 +3060,7 @@ class MobileApp:
             if ok:
                 self._after_data_changed()
             self.page.update()
-            if ok:
-                self._snack(message)
+            # 保存结果只显示在按钮左侧的提示文字里，成功不再弹飘出的 SnackBar
 
         return ft.View(
             route=f"/edit/{name}",
@@ -3093,7 +3091,12 @@ class MobileApp:
                                     spacing=8,
                                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                     controls=[
-                                        self._editor_message,
+                                        # 占满剩余宽度，保证「保存」按钮始终贴在右端
+                                        # （消息为空/隐藏时也不跑回左边）
+                                        ft.Container(
+                                            expand=True,
+                                            content=self._editor_message,
+                                        ),
                                         ft.FilledButton(
                                             content=ft.Text("保存", size=14),
                                             height=44,
