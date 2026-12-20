@@ -1981,7 +1981,7 @@ class SettingsPage(QWidget):
 
         if CREDITS:
             layout.addWidget(self._divider())
-            credit = QLabel(CREDITS)
+            credit = QLabel(f"Code by {CREDITS}")
             credit.setObjectName("Section")
             layout.addWidget(credit)
 

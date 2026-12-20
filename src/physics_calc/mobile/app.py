@@ -2447,7 +2447,7 @@ class MobileApp:
                 )
             )
         if CREDITS:
-            content_controls.extend([self._divider(), self._info_text("署名：", CREDITS)])
+            content_controls.extend([self._divider(), self._info_text("Code by", CREDITS)])
         content_controls.append(ft.Container(height=16))
 
         return ft.View(

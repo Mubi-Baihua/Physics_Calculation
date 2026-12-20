@@ -7,7 +7,7 @@ FEEDBACK_EMAIL = ""
 PROJECT_URL = ""
 GITHUB_URL = "https://github.com/Mubi-Baihua/Physics_Calculation"
 #: 设置页最底部的署名，例如 "Coded by XXX"。留空则不显示。
-CREDITS = ""
+CREDITS = "木比白桦"
 
 __all__ = [
     "__version__",
