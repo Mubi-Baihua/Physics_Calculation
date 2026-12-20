@@ -450,7 +450,7 @@ class MobileController:
             return False, "该量纲至少需要保留一个单位。"
         return (
             True,
-            f"删除单位「{symbol}」？使用该量纲的物理量（{('、'.join(in_use)) or '无'}）会改用默认单位。",
+            f"删除单位「{symbol}」？使用该量纲的物理量（{('、'.join(in_use)) or '无'}）将改用默认单位。",
         )
 
     def add_unit(self, data: dict) -> tuple[bool, str]:

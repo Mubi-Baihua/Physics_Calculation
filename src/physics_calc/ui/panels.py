@@ -79,6 +79,13 @@ def _show_hint(label: QLabel, text: str) -> None:
     label.setText(shown)
 
 
+def copy_hint(text: str) -> str:
+    """复制成功提示：PC 与手机端使用同一格式。"""
+    text = (text or "").strip()
+    shown = text if len(text) <= 20 else text[:20] + "…"
+    return f"已复制「{shown}」。"
+
+
 def _polish(widget: QWidget) -> None:
     widget.style().unpolish(widget)
     widget.style().polish(widget)
@@ -460,7 +467,7 @@ class ResultsPanel(QWidget):
         for column in (2, 4):
             self.tree.setItemDelegateForColumn(column, self._math)
 
-        self.placeholder = QLabel("还没有计算记录")
+        self.placeholder = QLabel("暂无结果")
         self.placeholder.setObjectName("Placeholder")
         self.placeholder.setAlignment(Qt.AlignCenter)
         self.placeholder.setWordWrap(True)
@@ -521,7 +528,7 @@ class ResultsPanel(QWidget):
             self.set_formula_choices({})
             return
         if not self.rows:
-            self._show_placeholder("还没有计算记录", error=False)
+            self._show_placeholder("暂无结果", error=False)
         else:
             self.placeholder.hide()
             self.tree.show()
@@ -593,7 +600,7 @@ class ResultsPanel(QWidget):
         self.warnings.setText("")
         self.warnings.setVisible(False)
         self.set_formula_choices({})
-        self._show_placeholder("还没有计算记录", error=False)
+        self._show_placeholder("暂无结果", error=False)
 
     def _show_placeholder(self, text: str, *, error: bool) -> None:
         self.placeholder.setObjectName("Error" if error else "Placeholder")
@@ -653,7 +660,7 @@ class ResultsPanel(QWidget):
 
     def _flash(self, text: str) -> None:
         QGuiApplication.clipboard().setText(text)
-        _show_hint(self.hint, f"已复制 {text}")
+        _show_hint(self.hint, copy_hint(text))
         QTimer.singleShot(2400, self.hint.clear)
 
     # -- 右键菜单 ---------------------------------------------------------
@@ -686,8 +693,9 @@ class ResultsPanel(QWidget):
         if chosen is None:
             return
         if chosen is copy_value:
-            QGuiApplication.clipboard().setText(f"{row.decimal} {row.unit}".strip())
-            self.hint.setText(f"已复制 {row.decimal} {row.unit}".strip())
+            value_text = f"{row.decimal} {row.unit}".strip()
+            QGuiApplication.clipboard().setText(value_text)
+            _show_hint(self.hint, copy_hint(value_text))
             QTimer.singleShot(2400, self.hint.clear)
         elif chosen is copy_form:
             self._flash(result_text(row))
@@ -696,7 +704,7 @@ class ResultsPanel(QWidget):
         elif chosen is copy_all:
             lines = [result_text(r, spaced=True) for r in self.rows]
             QGuiApplication.clipboard().setText("\n".join(lines))
-            _show_hint(self.hint, f"已复制 {len(lines)} 行结果")
+            _show_hint(self.hint, f"已复制 {len(lines)} 行结果。")
             QTimer.singleShot(2400, self.hint.clear)
         elif chosen in unit_actions:
             self.change_unit(item, row, unit_actions[chosen])
@@ -979,6 +987,7 @@ class HistoryPanel(QWidget):
 
     replay = Signal(str)
     previewRequested = Signal(object)  # HistoryEntry
+    copied = Signal(str)
 
     LIMIT = 200
 
@@ -1008,7 +1017,7 @@ class HistoryPanel(QWidget):
         self.list.customContextMenuRequested.connect(self._context_menu)
         enable_long_press(self.list, self._context_menu)  # 手机上长按等效于右键
 
-        self.empty = QLabel("还没有计算记录")
+        self.empty = QLabel("暂无记录")
         self.empty.setObjectName("HistoryEmpty")
         self.empty.setWordWrap(True)
         self.empty.setAlignment(Qt.AlignCenter)
@@ -1144,13 +1153,13 @@ class HistoryPanel(QWidget):
         item = self.list.itemAt(position)
         entry = item.data(Qt.UserRole) if item is not None else None
         menu = QMenu(self)
-        show = menu.addAction("在计算面板显示")
+        show = menu.addAction("显示结果")
         fill = menu.addAction("填入输入框并重算")
         menu.addSeparator()
         copy_text = menu.addAction("复制算式")
         copy_result = menu.addAction("复制结果")
         menu.addSeparator()
-        remove = menu.addAction("删除这条")
+        remove = menu.addAction("删除")
         clear = menu.addAction("清空历史")
         for action in (show, fill, copy_text, copy_result, remove):
             action.setEnabled(isinstance(entry, HistoryEntry))
@@ -1164,9 +1173,9 @@ class HistoryPanel(QWidget):
         elif chosen is fill:
             self._replay(item)
         elif chosen is copy_text:
-            QGuiApplication.clipboard().setText(entry.text)
+            self.copied.emit(entry.text)
         elif chosen is copy_result:
-            QGuiApplication.clipboard().setText(entry.summary)
+            self.copied.emit(entry.summary)
         elif chosen is remove:
             self._remove(item)
         elif chosen is clear:
@@ -1283,7 +1292,7 @@ class FormulaPanel(QWidget):
         formula = item.data(0, Qt.UserRole)
         if isinstance(formula, Formula):
             self.copied.emit(formula.equation)
-            self._flash(f"已复制 {formula.equation}")
+            self._flash(formula.equation)
 
     def _copy_current(self) -> None:
         """「复制」按钮：复制当前选中的那条公式。"""
@@ -1293,7 +1302,7 @@ class FormulaPanel(QWidget):
 
     def _flash(self, text: str) -> None:
         """在按钮行右侧闪一下复制结果，手机上没有状态栏也看得见。"""
-        _show_hint(self.hint, text)
+        _show_hint(self.hint, copy_hint(text))
         QTimer.singleShot(2400, self.hint.clear)
 
     def _insert_current(self) -> None:
@@ -1320,7 +1329,7 @@ class FormulaPanel(QWidget):
         copy = menu.addAction("复制等式")
         menu.addSeparator()
         add = menu.addAction("新增公式…")
-        remove = menu.addAction("删除这条公式")
+        remove = menu.addAction("删除")
         insert.setEnabled(isinstance(formula, Formula))
         use.setEnabled(isinstance(formula, Formula))
         copy.setEnabled(isinstance(formula, Formula))
@@ -1503,7 +1512,7 @@ class UnitPanel(QWidget):
         item = self.table.item(row, column)
         if item is not None and item.text().strip():
             self.copied.emit(item.text())
-            self._flash(f"已复制 {item.text()}")
+            self._flash(item.text())
 
     def _copy_current(self) -> None:
         """「复制」按钮：复制当前选中那一格（没选就复制左上角第一格）。"""
@@ -1514,7 +1523,7 @@ class UnitPanel(QWidget):
 
     def _flash(self, text: str) -> None:
         """在按钮行右侧闪一下复制结果，手机上没有状态栏也看得见。"""
-        _show_hint(self.hint, text)
+        _show_hint(self.hint, copy_hint(text))
         QTimer.singleShot(2400, self.hint.clear)
 
     def _delete_current(self) -> None:
@@ -1532,7 +1541,7 @@ class UnitPanel(QWidget):
         copy = menu.addAction("复制单位符号")
         copy_value = menu.addAction("复制该行数值")
         add = menu.addAction("新增单位…")
-        remove = menu.addAction("删除该单位")
+        remove = menu.addAction("删除")
         insert.setEnabled(row >= 0)
         copy.setEnabled(row >= 0)
         copy_value.setEnabled(row >= 0)

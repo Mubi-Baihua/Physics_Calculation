@@ -175,8 +175,8 @@ HELP_MARKDOWN = f"""# 语法说明
 
 **历史记录**
 
-- 单击卡片：在结果区原样显示当时的计算结果（不重算）。
-- 点卡片右侧的 ↻：把算式填回输入框并重新计算；长按可复制、删除或清空。
+- 单击卡片：在结果区显示当时的结果，不重算。
+- 长按卡片：显示结果、填入重算、复制、删除或清空历史。
 """
 
 
@@ -283,19 +283,19 @@ class MobileApp:
         self._snackbar = bar
         self.page.show_dialog(bar)
 
-    def _copy(self, text: str) -> None:
+    def _copy(self, text: str, *, message: str | None = None) -> None:
         text = (text or "").strip()
         if not text:
             return
-        self.page.run_task(self._copy_task, text)
+        self.page.run_task(self._copy_task, text, message)
 
-    async def _copy_task(self, text: str) -> None:
+    async def _copy_task(self, text: str, message: str | None = None) -> None:
         try:
             await self._clipboard.set(text)
         except Exception:  # noqa: BLE001
             pass
-        shown = text if len(text) <= 24 else text[:24] + "…"
-        self._snack(f"已复制「{shown}」。")
+        shown = text if len(text) <= 20 else text[:20] + "…"
+        self._snack(message or f"已复制「{shown}」。")
 
     def _open_url(self, url: str) -> None:
         self.page.run_task(self._open_url_task, url)
@@ -569,14 +569,6 @@ class MobileApp:
     # 输入区
     # ==================================================================
     def _build_input_block(self) -> None:
-        self._preview = ft.Text(
-            "",
-            size=13,
-            color=ft.Colors.ON_SURFACE_VARIANT,
-            max_lines=2,
-            overflow=ft.TextOverflow.ELLIPSIS,
-            visible=False,
-        )
         self._choice_host = ft.Column(spacing=4, tight=True, visible=False)
 
         keypad = ft.Row(
@@ -605,11 +597,11 @@ class MobileApp:
         )
         self._input = ft.TextField(
             value="",
-            expand=True,
             hint_text="请输入算式",
             hint_style=ft.TextStyle(size=14, color=ft.Colors.ON_SURFACE_VARIANT),
+            expand=True,
             text_style=ft.TextStyle(font_family=MONO, size=15, color=ft.Colors.ON_SURFACE),
-            text_align=ft.TextAlign.RIGHT,
+            text_align=ft.TextAlign.LEFT,
             text_vertical_align=ft.VerticalAlignment.CENTER,
             filled=True,
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
@@ -626,7 +618,7 @@ class MobileApp:
             on_focus=self._on_input_focus,
         )
         self._clear_button = ft.IconButton(
-            icon=ft.Icons.CLEAR_ALL,
+            icon=ft.Icons.CLOSE,
             icon_size=20,
             tooltip="清空",
             width=44,
@@ -644,7 +636,7 @@ class MobileApp:
             content=ft.Column(
                 spacing=6,
                 tight=True,
-                controls=[self._preview, self._choice_host, keypad, buttons, input_row],
+                controls=[self._choice_host, keypad, buttons, input_row],
             ),
         )
 
@@ -653,30 +645,24 @@ class MobileApp:
         self.controller.ambiguities = []
         self._choice_host.controls = []
         self._choice_host.visible = False
+        self._sync_results_space()
 
     def _on_input_focus(self, _event) -> None:
         # 聚焦输入框时顺手滚到底部，避免高亮被键盘挡住（媒体变化事件会处理紧凑布局）
         pass
 
     def _on_input_change(self, _event) -> None:
-        self._reset_input_choices()
-        self._refresh_preview()
-        # 只刷新预览与选项，不回写输入框本身；整页更新会把 value 再下发一次，
-        # 让光标在部分输入法下跳回开头。
-        self.page.update(self._preview, self._choice_host)
+        # 输入过程中不解析、不计算：只按需收起旧的歧义选项，
+        # 输入框本身不回写，中文输入法提交单位时光标不会跳走。
+        if self._choice_host.controls or self._choice_host.visible:
+            self._reset_input_choices()
+            self.page.update(self._choice_host)
 
     def _clear_input(self, _event=None) -> None:
         self._input.value = ""
         self._input.selection = ft.TextSelection(base_offset=0, extent_offset=0)
         self._reset_input_choices()
-        self._refresh_preview()
         self.page.update()
-
-    def _refresh_preview(self) -> None:
-        text = (self._input.value or "").strip()
-        preview = self.controller.preview(text) if text else ""
-        self._preview.value = preview
-        self._preview.visible = bool(preview)
 
     def _cursor_position(self, text: str) -> int:
         selection = self._input.selection
@@ -702,7 +688,6 @@ class MobileApp:
         cursor = position + len(token)
         self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
         self._reset_input_choices()
-        self._refresh_preview()
         self.page.update()
 
     def _on_submit_click(self, _event=None) -> None:
@@ -757,6 +742,7 @@ class MobileApp:
             )
         self._choice_host.controls = controls
         self._choice_host.visible = bool(controls)
+        self._sync_results_space()
 
     def _on_ambiguity_change(self, index: int, symbol: str) -> None:
         result = self.controller.choose_ambiguity(index, symbol, self._input.value or "")
@@ -766,6 +752,50 @@ class MobileApp:
     # ==================================================================
     # 结果区
     # ==================================================================
+    def _sync_results_space(self) -> None:
+        """内容放不下时临时把结果区往上面放大；内容变少后自动恢复默认比例。"""
+        if self._compact:
+            return
+        height = float(self.page.height or 0)
+        if height <= 0:
+            return
+        # 输入区：快捷键盘 40 + 操作按钮 40 + 输入框 48 + 间距/内边距约 32
+        input_height = 160.0
+        if self._choice_host.visible:
+            input_height += len(self._choice_host.controls) * 60.0
+
+        free = height - 56.0 - input_height  # 56 = 底部标签栏
+        if free <= 0:
+            return
+
+        needed = 8.0  # 结果区上下内边距
+        choice_count = (
+            len(self._formula_choice_host.controls)
+            if self._formula_choice_host.visible
+            else 0
+        )
+        if choice_count:
+            needed += choice_count * 27.0 + (choice_count - 1) * 2.0 + 4.0
+        if self._rows:
+            needed += 30.0 + len(self._rows) * 34.0 + 4.0
+        else:
+            needed += 44.0
+        if self._notes_text.value:
+            needed += 20.0
+        if self._warnings_text.visible and self._warnings_text.value:
+            # 12 号字每行约 28 个汉字
+            lines = sum(
+                max(1, (len(line) + 27) // 28)
+                for line in self._warnings_text.value.splitlines()
+            )
+            needed += lines * 18.0 + 4.0
+
+        normal = free * 2.0 / 5.0
+        tabs_expand, results_expand = (2, 3) if needed > normal else (3, 2)
+        if self._tabs_block.expand != tabs_expand:
+            self._tabs_block.expand = tabs_expand
+            self._results_block.expand = results_expand
+
     def _build_results_block(self) -> None:
         self._formula_choice_host = ft.Column(spacing=2, tight=True, visible=False)
         self._results_view = ft.Column(
@@ -816,6 +846,7 @@ class MobileApp:
                 ),
             )
         ]
+        self._sync_results_space()
 
     def _render_results_table(self) -> None:
         rows = self._rows
@@ -911,6 +942,7 @@ class MobileApp:
             controls.append(self._divider())
         self._results_view.alignment = ft.MainAxisAlignment.START
         self._results_view.controls = controls
+        self._sync_results_space()
 
     def _render_formula_choices(self, choices: dict, picks: dict) -> None:
         controls: list[ft.Control] = []
@@ -942,6 +974,7 @@ class MobileApp:
                 )
         self._formula_choice_host.controls = controls
         self._formula_choice_host.visible = bool(controls)
+        self._sync_results_space()
 
     def _show_outcome(self, outcome: Outcome, *, origin: str = "") -> None:
         self._outcome = outcome
@@ -952,6 +985,7 @@ class MobileApp:
             self._notes_text.value = origin
             self._warnings_text.value = ""
             self._warnings_text.visible = False
+            self._sync_results_space()
             return
         self._render_results_table()
         warnings = "\n".join(outcome.warnings)
@@ -959,6 +993,7 @@ class MobileApp:
         self._warnings_text.visible = bool(warnings)
         self._notes_text.value = origin
         self._render_formula_choices(outcome.choices, outcome.picks)
+        self._sync_results_space()
 
     def _on_result_choice(self, symbol: str, equation: str) -> None:
         result = self.controller.choose_formula(symbol, equation)
@@ -972,7 +1007,6 @@ class MobileApp:
             return
         self._show_outcome(result.outcome)
         self._render_ambiguities(result.ambiguities)
-        self._refresh_preview()
         if result.assignments_changed:
             self._invalidate("assign")
         if result.history_changed:
@@ -995,9 +1029,7 @@ class MobileApp:
             (
                 "复制全部结果",
                 ft.Icons.COPY_ALL,
-                lambda: self._copy(
-                    "\n".join(result_text(item, spaced=True) for item in self._rows)
-                ),
+                self._copy_all_rows,
             ),
         ]
         if row.dimension:
@@ -1012,6 +1044,12 @@ class MobileApp:
                 )
         items.append(("赋给字母…", ft.Icons.ABC, lambda: self._open_assign_dialog(row)))
         self._show_sheet(result_text(row, spaced=True), items)
+
+    def _copy_all_rows(self) -> None:
+        if not self._rows:
+            return
+        text = "\n".join(result_text(item, spaced=True) for item in self._rows)
+        self._copy(text, message=f"已复制 {len(self._rows)} 行结果。")
 
     def _change_row_unit(self, row: ResultRow, unit: str) -> None:
         if self.controller.edit_row_unit(row, unit):
@@ -1137,7 +1175,7 @@ class MobileApp:
                     bgcolor=bgcolor,
                     border=ft.Border.all(1, border_color),
                     border_radius=12,
-                    padding=ft.Padding.only(left=12, right=2, top=6, bottom=6),
+                    padding=ft.Padding.only(left=12, right=12, top=6, bottom=6),
                     ink=True,
                     on_click=lambda _event, item=entry: self._preview_history(item),
                     on_long_press=lambda _event, item=entry: self._history_menu(item),
@@ -1178,13 +1216,6 @@ class MobileApp:
                                     ),
                                 ],
                             ),
-                            ft.IconButton(
-                                icon=ft.Icons.REFRESH,
-                                icon_size=18,
-                                tooltip="填入输入框并重算",
-                                padding=6,
-                                on_click=lambda _event, item=entry: self._replay_history(item),
-                            ),
                         ],
                     ),
                 )
@@ -1197,11 +1228,11 @@ class MobileApp:
         self._selected_history = entry
         self._set_input_text(entry.text)
         self._render_ambiguities([])
-        self._refresh_preview()
         if outcome is not None:
             stamp = entry.stamp
             origin = f"历史记录 · {stamp}" if stamp else "历史记录"
             self._show_outcome(outcome, origin=origin)
+            self._snack("已显示历史结果；按回车键可重新计算。")
         self._tab_dirty.add(0)
         self._refresh_current_tab()
         self.page.update()
@@ -1216,11 +1247,11 @@ class MobileApp:
         self._show_sheet(
             entry.text,
             [
-                ("在结果区显示", ft.Icons.VISIBILITY, lambda: self._preview_history(entry)),
+                ("显示结果", ft.Icons.VISIBILITY, lambda: self._preview_history(entry)),
                 ("填入输入框并重算", ft.Icons.REFRESH, lambda: self._replay_history(entry)),
                 ("复制算式", ft.Icons.CONTENT_COPY, lambda: self._copy(entry.text)),
                 ("复制结果", ft.Icons.CONTENT_COPY, lambda: self._copy(entry.summary)),
-                ("删除这条", ft.Icons.DELETE_OUTLINE, lambda: self._remove_history(entry)),
+                ("删除", ft.Icons.DELETE_OUTLINE, lambda: self._remove_history(entry)),
                 ("清空历史", ft.Icons.DELETE_SWEEP, self._confirm_clear_history),
             ],
         )
@@ -1243,7 +1274,7 @@ class MobileApp:
             self._snack("已清空历史记录。")
             self.page.update()
 
-        self._confirm("清空历史", "将删除全部历史记录，无法恢复。是否继续？", do_clear, "清空")
+        self._confirm("清空历史", "删除全部历史记录？此操作不可恢复。", do_clear, "清空")
 
     # ==================================================================
     # 常量变量页
@@ -1523,7 +1554,7 @@ class MobileApp:
                 self._snack(message)
             self.page.update()
 
-        self._confirm("清空变量", "将删除全部已设置的字母变量。是否继续？", do_clear, "清空")
+        self._confirm("清空变量", "删除全部已设字母变量？此操作不可恢复。", do_clear, "清空")
 
     def _open_constant_dialog(self, symbol: str, value_text: str) -> None:
         library = get_library()
@@ -1709,36 +1740,34 @@ class MobileApp:
                 ("只填求解目标", ft.Icons.FLAG, lambda: self._use_formula(formula)),
                 ("复制等式", ft.Icons.CONTENT_COPY, lambda: self._copy_formula(formula)),
                 ("新增公式…", ft.Icons.ADD, self._open_add_formula_dialog),
-                ("删除这条公式", ft.Icons.DELETE_OUTLINE, lambda: self._delete_formula(formula)),
+                ("删除", ft.Icons.DELETE_OUTLINE, lambda: self._delete_formula(formula)),
             ],
         )
 
     def _insert_formula(self, formula: Formula | None) -> None:
         if formula is None:
-            self._snack("请先点选一条公式。")
+            self._snack("请先选择公式。")
             self.page.update()
             return
         self._set_input_text(self.controller.formula_input(self._input.value or "", formula))
         self._reset_input_choices()
-        self._refresh_preview()
         self._snack(f"已插入 {formula.pretty}，请补充已知量后按回车键。")
         self.page.update()
 
     def _use_formula(self, formula: Formula | None) -> None:
         if formula is None:
-            self._snack("请先点选一条公式。")
+            self._snack("请先选择公式。")
             self.page.update()
             return
         target = formula.symbols[0] if formula.symbols else ""
         self._set_input_text(self.controller.formula_target_input(self._input.value or "", formula))
         self._reset_input_choices()
-        self._refresh_preview()
         self._snack(f"已填入求解目标 {target}（{formula.pretty}），请补充已知量后按回车键。")
         self.page.update()
 
     def _copy_formula(self, formula: Formula | None) -> None:
         if formula is None:
-            self._snack("请先点选一条公式。")
+            self._snack("请先选择公式。")
             self.page.update()
             return
         self._copy(formula.equation)
@@ -1747,20 +1776,40 @@ class MobileApp:
         library = get_library()
         categories = list(library.categories) or ["自定义"]
         name_field = ft.TextField(
-            hint_text="名称，例如：机械能",
+            label="名称",
+            hint_text="例如：机械能",
             border_radius=10,
             dense=True,
             text_size=14,
         )
-        category_field = ft.TextField(
+        category_value = {"text": categories[0]}
+
+        def on_category_select(event) -> None:
+            picked = (event.control.value or event.control.text or "").strip()
+            if picked:
+                category_value["text"] = picked
+
+        def on_category_text(event) -> None:
+            category_value["text"] = (event.control.text or "").strip()
+
+        category_field = ft.Dropdown(
+            label="分类",
             value=categories[0],
-            hint_text="分类",
-            border_radius=10,
+            text=categories[0],
+            options=[ft.DropdownOption(key=item, text=item) for item in categories],
+            editable=True,
+            enable_filter=True,
+            enable_search=True,
             dense=True,
             text_size=14,
+            border_radius=10,
+            expand=True,
+            on_select=on_category_select,
+            on_text_change=on_category_text,
         )
         equation_field = ft.TextField(
-            hint_text="等式，例如：E = m * v^2 / 2",
+            label="等式",
+            hint_text="例如：E = m * v^2 / 2",
             border_radius=10,
             dense=True,
             text_size=14,
@@ -1769,7 +1818,8 @@ class MobileApp:
             capitalization=ft.TextCapitalization.NONE,
         )
         note_field = ft.TextField(
-            hint_text="备注（可选）",
+            label="备注",
+            hint_text="可选",
             border_radius=10,
             dense=True,
             text_size=14,
@@ -1780,7 +1830,9 @@ class MobileApp:
             ok, message = self.controller.add_formula(
                 {
                     "name": name_field.value or "",
-                    "category": category_field.value or "",
+                    "category": (
+                        category_value["text"] or category_field.text or ""
+                    ),
                     "equation": equation_field.value or "",
                     "note": note_field.value or "",
                 }
@@ -1808,7 +1860,7 @@ class MobileApp:
                 spacing=8,
                 controls=[
                     name_field,
-                    category_field,
+                    ft.Row(controls=[category_field]),
                     equation_field,
                     note_field,
                     error_text,
@@ -1823,7 +1875,7 @@ class MobileApp:
 
     def _delete_formula(self, formula: Formula | None) -> None:
         if formula is None:
-            self._snack("请先点选一条公式。")
+            self._snack("请先选择公式。")
             self.page.update()
             return
 
@@ -2085,14 +2137,13 @@ class MobileApp:
         symbol = self._selected_unit_symbol() or self._unit_name
         if not symbol:
             return
-        text = self._input.value or ""
-        position = self._cursor_position(text)
-        new_text = text[:position] + symbol + text[position:]
+        # 点选单位表时输入框会失焦，服务端记录的 selection 可能停在 0；
+        # 单位统一追加到算式末尾，避免插到最前面。
+        new_text = (self._input.value or "") + symbol
         self._input.value = new_text
-        cursor = position + len(symbol)
+        cursor = len(new_text)
         self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
         self._reset_input_choices()
-        self._refresh_preview()
         self._snack(f"已插入单位 {symbol}。")
         self.page.update()
 
@@ -2103,7 +2154,8 @@ class MobileApp:
 
     def _open_add_unit_dialog(self, _event=None) -> None:
         symbol_field = ft.TextField(
-            hint_text="单位，例如：mm/s",
+            label="单位",
+            hint_text="例如：mm/s",
             border_radius=10,
             dense=True,
             text_size=14,
@@ -2194,7 +2246,7 @@ class MobileApp:
     def _delete_selected_unit(self, _event=None) -> None:
         symbol = self._selected_unit_symbol()
         if not symbol:
-            self._snack("请先点选单位表里要删除的那一行。")
+            self._snack("请先选择要删除的单位。")
             self.page.update()
             return
         allowed, message = self.controller.unit_delete_warning(symbol)
@@ -2468,7 +2520,7 @@ class MobileApp:
 
         self._confirm(
             "使用内置数据覆盖",
-            "将用内置数据覆盖用户数据目录中的 JSON 文件，界面中的修改将会丢失。是否继续？",
+            "用内置数据覆盖当前数据？界面修改将丢失。",
             do_reset,
             "覆盖",
         )

@@ -75,6 +75,7 @@ from .panels import (
     SettingsPage,
     UnitDialog,
     UnitPanel,
+    copy_hint,
     fit_dialog,
 )
 
@@ -703,6 +704,7 @@ class MainWindow(QMainWindow):
         self.settings_page.editRequested.connect(self.edit_mobile_json)
         self.history_panel.replay.connect(self._replay)
         self.history_panel.previewRequested.connect(self.show_history_entry)
+        self.history_panel.copied.connect(self.copy_to_clipboard)
         self.formula_panel.insertRequested.connect(self._insert_formula)
         self.formula_panel.formulaPicked.connect(self._use_formula)
         self.formula_panel.copied.connect(self.copy_to_clipboard)
@@ -857,9 +859,7 @@ class MainWindow(QMainWindow):
         if outcome is not None:
             self.results_panel.show_outcome(outcome, origin=origin)
             self.results_panel.select_first_derived()
-        self.statusBar().showMessage(
-            f"已显示「{text}」当时的计算结果；双击或回车可重新计算。", 8000
-        )
+        self.statusBar().showMessage("已显示历史结果；按回车键可重新计算。", 8000)
 
     def _replay(self, text: str) -> None:
         self.input_panel.set_text(text)
@@ -1058,8 +1058,7 @@ class MainWindow(QMainWindow):
         if not text:
             return
         QGuiApplication.clipboard().setText(text)
-        shown = text if len(text) <= 24 else text[:24] + "…"
-        self.statusBar().showMessage(f"已复制「{shown}」。", 4000)
+        self.statusBar().showMessage(copy_hint(text), 4000)
 
     def _apply_change(self, mutate) -> bool:
         units_data, variables_data, formulas_data = get_library().to_dicts()
@@ -1137,7 +1136,7 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "删除单位",
-            f"删除单位「{symbol}」？使用该量纲的物理量（{('、'.join(in_use)) or '无'}）会改用默认单位。",
+            f"删除单位「{symbol}」？使用该量纲的物理量（{('、'.join(in_use)) or '无'}）将改用默认单位。",
         )
         if answer != QMessageBox.Yes:
             return
@@ -1250,7 +1249,7 @@ class MainWindow(QMainWindow):
 
     def reset_data(self) -> None:
         answer = QMessageBox.question(
-            self, "使用内置数据覆盖", "将用内置数据覆盖用户数据目录中的 JSON 文件，界面中的修改将会丢失。是否继续？"
+            self, "使用内置数据覆盖", "用内置数据覆盖当前数据？界面修改将丢失。"
         )
         if answer != QMessageBox.Yes:
             return

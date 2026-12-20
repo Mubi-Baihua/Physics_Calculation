@@ -48,5 +48,3 @@ exclude = ["physics_calc/ui", "physics_calc/app.py", "physics_calc/__main__.py"]
 [tool.flet.android]
 # APK 内只需要 Flet 运行时；flet build 会自动把它固定到 CLI 同一版本。
 dependencies = ["flet>=1.0"]
-# Android 自适应图标默认给透明 logo 垫一层白底；设为全透明，保持原 logo 本身。
-adaptive_icon_background = "#00000000"

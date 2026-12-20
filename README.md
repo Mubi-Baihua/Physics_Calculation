@@ -103,7 +103,7 @@ Windows 上也可以直接双击 `run_mobile.bat`（内部调用 `run_mobile.py`
 | 窗口标题栏、任务栏、任务切换器 | `src/physics_calc/data/app.ico`（16/24/32/48/64/128/256 七档） |
 | exe 文件图标、桌面与开始菜单快捷方式 | Nuitka `--windows-icon-from-ico=packaging/app.ico` |
 | 安装程序自身、控制面板里的卸载项 | Inno Setup `SetupIconFile` → `packaging/app.ico` |
-| Android 桌面图标（Flet） | `src/assets/icon.png`（Flet 的 `assets/icon.png`，由它生成各密度图标与启动图；`pyproject.toml` 里 `adaptive_icon_background = "#00000000"` 让自适应图标不垫白底） |
+| Android 桌面图标（Flet） | `src/assets/icon.png`（Flet 的 `assets/icon.png`，由它生成各密度图标与启动图） |
 
 换 logo 后重新生成这些文件即可：
 
