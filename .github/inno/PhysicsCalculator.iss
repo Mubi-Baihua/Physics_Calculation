@@ -19,7 +19,7 @@
 
 ; ---- 可被 /D 覆盖的变量 ----------------------------------------------------
 #ifndef IsPreview
-  #define IsPreview 0
+  #define IsPreview "0"
 #endif
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
@@ -45,7 +45,7 @@
 #endif
 
 ; ---- 渠道信息（Preview 版使用不同的 AppId / 名称 / 目录，可与正式版共存）-----
-#if IsPreview != 0
+#if IsPreview == "1"
   #define MyAppName "Physics Calculation Preview"
   #define MyAppId "{{8E3D2A14-6B7C-4F91-A2D5-9C0E4B7F1A63}}"
 #else
