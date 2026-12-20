@@ -16,11 +16,59 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QSettings, QStandardPaths, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QLabel,
+    QMessageBox,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .. import __version__
 from ..core import updater
 from ..core.updater import ReleaseInfo, UpdateError
+
+
+class UpdateNotesDialog(QDialog):
+    """发现新版本弹窗：把 Release 的 Markdown 发布说明解析后展示。"""
+
+    def __init__(
+        self, update: ReleaseInfo, current: str, parent: QWidget | None = None
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("发现新版本")
+        self.setModal(True)
+        self.resize(480, 420)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setSpacing(10)
+
+        header = QLabel(
+            f"发现新版本 <b>{update.version}</b>（当前版本 {current}）<br>是否现在下载更新？"
+        )
+        header.setWordWrap(True)
+        layout.addWidget(header)
+
+        notes = update.notes.strip()
+        if not notes:
+            notes = "点击「下载更新」后会在后台下载，可在设置页查看进度，下载期间可以继续使用。"
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        browser.setMarkdown(notes)
+        browser.setMinimumHeight(160)
+        layout.addWidget(browser, 1)
+
+        buttons = QDialogButtonBox()
+        later = buttons.addButton("稍后", QDialogButtonBox.RejectRole)
+        download = buttons.addButton("下载更新", QDialogButtonBox.AcceptRole)
+        download.setDefault(True)
+        later.clicked.connect(self.reject)
+        download.clicked.connect(self.accept)
+        layout.addWidget(buttons)
 
 
 def default_download_dir() -> Path:
@@ -125,20 +173,9 @@ class UpdateManager(QObject):
         self.current = update
         self.done = 0
         self.total = 0
-        notes = update.notes.strip()
-        if len(notes) > 1500:
-            notes = notes[:1500] + "\n…（完整内容见 Release 页面）"
-        detail = notes or "点击「下载更新」后会在后台下载，可在设置页查看进度，下载期间可以继续使用。"
-        box = QMessageBox(self.parent() if isinstance(self.parent(), QWidget) else None)
-        box.setIcon(QMessageBox.Question)
-        box.setWindowTitle("发现新版本")
-        box.setText(f"发现新版本 {update.version}（当前版本 {__version__}）\n\n是否现在下载更新？")
-        box.setInformativeText(detail)
-        download_btn = box.addButton("下载更新", QMessageBox.AcceptRole)
-        box.addButton("稍后", QMessageBox.RejectRole)
-        box.setDefaultButton(download_btn)
-        box.exec()
-        if box.clickedButton() is download_btn:
+        parent = self.parent() if isinstance(self.parent(), QWidget) else None
+        dialog = UpdateNotesDialog(update, __version__, parent)
+        if dialog.exec() == QDialog.Accepted:
             self.start_download()
         else:
             self.hintChanged.emit(f"发现新版本 {update.version}，已暂缓下载。")

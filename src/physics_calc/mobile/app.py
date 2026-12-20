@@ -2602,7 +2602,11 @@ class MobileApp:
                         content=ft.Column(
                             scroll=ft.ScrollMode.AUTO,
                             controls=[
-                                ft.Text(notes, size=13, selectable=True)
+                                ft.Markdown(
+                                    notes,
+                                    selectable=True,
+                                    extension_set=ft.MarkdownExtensionSet.GITHUB_FLAVORED,
+                                )
                             ],
                         ),
                     ),
