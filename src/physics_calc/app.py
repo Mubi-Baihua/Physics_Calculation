@@ -9,11 +9,12 @@ from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import __version__
-from .core import storage
+from .core import storage, updater
 from .core.library import Library, LibraryError, load_library, set_library
 from .core.storage import read_bundled
 from .ui.main_window import MainWindow
 from .ui.theme import apply_theme, dark_from_scheme, system_dark
+from .ui.update_ui import default_download_dir
 
 
 def _load_data() -> tuple[Library | None, str | None]:
@@ -46,6 +47,12 @@ def main(argv: list[str] | None = None) -> int:
     app.setOrganizationName("Physics Calculation")
     dark = system_dark(app)
     app.setStyle("Fusion")
+
+    # 每次启动先清掉下载目录里当前版本及更早版本的本程序安装包
+    try:
+        updater.cleanup_installers(default_download_dir(), __version__)
+    except Exception:  # noqa: BLE001
+        pass
 
     # 所有平台均跟随系统深浅色；环境变量可在任意平台强制指定，方便调试。
     apply_theme(app, dark)

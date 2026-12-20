@@ -417,7 +417,7 @@ def download_file(
     dest: str | os.PathLike[str],
     *,
     progress: ProgressCallback | None = None,
-    threads: int = 8,
+    threads: int = 16,
     mirrors: Iterable[str] | None = None,
     cancel: threading.Event | None = None,
     probe_timeout: float = PROBE_TIMEOUT,
@@ -578,3 +578,99 @@ def _cleanup(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------------------
+# 安装包清理：启动时删除当前版本及更早版本的本程序安装包
+# ---------------------------------------------------------------------------
+#: 安装包命名（Windows / Android、正式版 / Preview），兼容浏览器下载时把空格换成点的文件名；
+#: 末尾允许 ``.part``（下载中断残留）。
+_INSTALLER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "preview",
+        re.compile(
+            r"^Physics[\s._-]*Calculation[\s._-]+Preview[\s._-]+"
+            r"(\d+(?:\.\d+)*)[\s._-]+setup\.exe(?:\.part)?$",
+            re.I,
+        ),
+    ),
+    (
+        "release",
+        re.compile(
+            r"^Physics[\s._-]*Calculation[\s._-]+"
+            r"v?(\d+(?:\.\d+)*)[\s._-]+setup\.exe(?:\.part)?$",
+            re.I,
+        ),
+    ),
+    (
+        "preview",
+        re.compile(
+            r"^PhysicsCalculation-Preview-(\d+(?:\.\d+)*)-arm64-v8a\.apk(?:\.part)?$",
+            re.I,
+        ),
+    ),
+    (
+        "release",
+        re.compile(
+            r"^PhysicsCalculation-(\d+(?:\.\d+)*)-arm64-v8a\.apk(?:\.part)?$",
+            re.I,
+        ),
+    ),
+)
+
+
+def parse_installer_name(name: str) -> tuple[str, str] | None:
+    """识别本程序安装包文件名，返回 ``(版本号, 渠道)``（渠道为 release/preview）。
+
+    只认打包工作流产出的固定命名，不匹配则返回 None。
+    """
+    for channel, pattern in _INSTALLER_PATTERNS:
+        match = pattern.match(name or "")
+        if match:
+            return match.group(1), channel
+    return None
+
+
+def cleanup_installers(
+    directory: str | os.PathLike[str], current_version: str
+) -> list[Path]:
+    """删除目录里当前渠道、版本不高于 ``current_version`` 的本程序安装包。
+
+    只扫描给定目录（不递归），仅匹配本程序安装包的固定命名，并忽略删除失败
+    （例如安装包仍被系统占用）；返回实际删除的文件路径。
+    """
+    try:
+        current = parse_version(current_version)
+    except ValueError:
+        return []
+    channel = "preview" if is_preview_version(current_version) else "release"
+    try:
+        entries = sorted(Path(directory).iterdir(), key=lambda path: path.name.lower())
+    except OSError:
+        return []
+
+    removed: list[Path] = []
+    for path in entries:
+        parsed = parse_installer_name(path.name)
+        if parsed is None:
+            continue
+        version_text, file_channel = parsed
+        if file_channel != channel:
+            continue
+        try:
+            version = parse_version(version_text)
+        except ValueError:
+            continue
+        length = max(len(version), len(current))
+        padded = version + (0,) * (length - len(version))
+        target = current + (0,) * (length - len(current))
+        if padded > target:
+            continue
+        try:
+            if not path.is_file():
+                continue
+            path.unlink()
+        except OSError:
+            continue
+        removed.append(path)
+    return removed

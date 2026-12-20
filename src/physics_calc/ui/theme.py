@@ -702,6 +702,22 @@ class _NativeMenuFilter(QObject):
         return False
 
 
+def style_native_progress(bar) -> None:
+    """给单个 QProgressBar 套 Windows 11 原生样式（细线进度 + 右侧百分比文字）。
+
+    应用整体是 Fusion，默认进度条又粗又带斜纹；模板的进度条是系统细线样式，
+    所以只为进度条单独切到 windows11（回退 windowsvista），其余控件不受影响。
+    """
+    for name in ("windows11", "windowsvista"):
+        style = QStyleFactory.create(name)
+        if style is not None:
+            bar.setStyle(style)
+            # 样式对象挂在进度条下面，随控件一起销毁，避免悬空
+            style.setParent(bar)
+            bar.setProperty("nativeProgressStyle", True)
+            return
+
+
 def _install_menu_style(app: QApplication) -> None:
     if app.property("nativeMenuFilter"):
         return

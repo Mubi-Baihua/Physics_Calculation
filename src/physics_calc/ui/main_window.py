@@ -179,6 +179,7 @@ class MainWindow(QMainWindow):
 
     def _bind_update_page(self, page: SettingsPage) -> None:
         page.checkUpdateRequested.connect(lambda: self._update_manager.check(manual=True))
+        page.cancelUpdateRequested.connect(self._update_manager.cancel)
         # 新打开的设置页先同步当前下载状态
         page.show_update_hint(self._update_manager.message)
         if self._update_manager.busy or self._update_manager.downloaded is not None:
@@ -199,8 +200,9 @@ class MainWindow(QMainWindow):
         pages = [self.settings_page]
         if self._settings_dialog is not None:
             pages.append(self._settings_dialog.page)
+        active = self._update_manager.busy
         for page in pages:
-            page.set_update_progress(int(done or 0), int(total or 0), active=True)
+            page.set_update_progress(int(done or 0), int(total or 0), active=active)
 
     def _on_update_busy(self, busy: bool) -> None:
         pages = [self.settings_page]

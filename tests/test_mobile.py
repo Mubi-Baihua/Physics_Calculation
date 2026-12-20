@@ -375,6 +375,33 @@ def test_app_cursor_insertion_if_flet_available() -> None:
     run_last_task()
     check(app._input.selection.base_offset == 4, "单位同步后的客户端光标")
 
+    # 找不到光标（从未收到选区 / 选区事件丢失）：自动插到最后面
+    fresh_page = FakePage()
+    fresh = MobileApp(fresh_page)
+    check(fresh._input_selection is None, "初始不知道光标位置")
+    fresh._input.value = "12"
+    fresh._insert_text("+")
+    check(fresh._input.value == "12+", f"找不到光标时插到末尾：{fresh._input.value}")
+    check(fresh._input_selection == (3, 3), "末尾插入后光标在符号之后")
+    handler, args, kwargs = fresh_page.tasks[-1]
+    asyncio.run(handler(*args, **kwargs))
+    fresh._on_input_selection_change(types.SimpleNamespace(selection=None))
+    check(fresh._input_selection is None, "选区为空时视为找不到光标")
+    fresh._insert_text("−")
+    check(fresh._input.value == "12+−", "选区丢失后继续插到末尾")
+
+    # 重新聚焦时客户端会回发“全选”事件，不能覆盖插入后的光标
+    app._input.value = "12"
+    select(1, 1)
+    app._insert_text("+")
+    check(app._input.value == "1+2", "光标在中间时插入")
+    select(0, 3)
+    check(app._input_selection == (2, 2), "同步期间忽略聚焦引起的全选事件")
+    run_last_task()
+    check(app._input.selection.base_offset == 2, "聚焦后光标仍位于插入符号之后")
+    select(0, 3)
+    check(app._input_selection == (0, 3), "同步完成后用户自己的选区照常记录")
+
 
 def test_formula_and_unit_tables() -> None:
     controller = MobileController()

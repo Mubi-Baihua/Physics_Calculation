@@ -234,9 +234,9 @@ class MobileApp:
 
         self._compact = False
 
-        # 输入框最近一次的光标/选区（已归一化为 start <= end）与光标同步状态：
-        # 快捷符号、公式、单位都按这个位置插入，而不是盲目接到末尾。
-        self._input_selection: tuple[int, int] = (0, 0)
+        # 输入框最近一次的光标/选区（已归一化为 start <= end）；None 表示还没拿到光标，
+        # 此时快捷符号、公式、单位一律插到末尾。光标同步状态见下。
+        self._input_selection: tuple[int, int] | None = None
         self._selection_generation = 0
         self._pending_cursor: int | None = None
         self._pending_text: str | None = None
@@ -286,6 +286,11 @@ class MobileApp:
         page.on_view_pop = self._on_view_pop
         page.on_media_change = self._on_media_change
         self._on_route_change(None)
+        # 每次启动先清掉更新缓存目录里当前版本及更早版本的安装包
+        try:
+            updater.cleanup_installers(self._update_dest_dir(), __version__)
+        except Exception:  # noqa: BLE001
+            pass
         if bool(self.controller.setting("auto_update", True)):
             page.run_task(self._auto_check_update_task)
 
@@ -687,23 +692,21 @@ class MobileApp:
             self.page.update(self._choice_host)
 
     def _on_input_selection_change(self, event) -> None:
-        """记录输入框真实的光标/选区；点选其他页导致失焦时也会保留最后一次位置。"""
+        """记录输入框真实的光标/选区；拿不到选区时记为 None（下次插入落到末尾）。"""
+        if self._pending_cursor is not None:
+            # 程序写 value、重新聚焦期间，Flutter 会回发末尾光标或全选事件，
+            # 都不是用户操作；等 _sync_input_cursor 把光标放回插入位置后再接收。
+            return
         selection = getattr(event, "selection", None)
         if selection is None:
+            self._input_selection = None
             return
         text = self._input.value or ""
-        normalized = MobileController.normalize_selection(
+        self._input_selection = MobileController.normalize_selection(
             text,
             getattr(selection, "base_offset", None),
             getattr(selection, "extent_offset", None),
         )
-        if self._pending_cursor is not None:
-            # 程序写入 value 后 Flutter 会先把光标放到末尾并回发事件，这不是用户移动光标
-            if self._pending_text == text and normalized == (len(text), len(text)):
-                return
-            # 其它位置说明用户在插入位置同步前主动移动了光标，取消旧的待同步任务
-            self._cancel_pending_cursor()
-        self._input_selection = normalized
 
     def _cancel_pending_cursor(self) -> None:
         self._selection_generation += 1
@@ -732,20 +735,39 @@ class MobileApp:
             self._pending_cursor = None
             self._pending_text = None
             return
+        # 点快捷符号按钮会让输入框失焦，而 Flet 只有在输入框聚焦时才应用 selection；
+        # 否则光标停在原位（下一次插入落在旧光标处），所以先重新聚焦再放光标。
+        try:
+            attached = self._input.page is not None
+        except RuntimeError:
+            attached = False  # 测试里未挂到页面的控件没有可聚焦的客户端
+        if attached:
+            try:
+                await self._input.focus()
+            except Exception:  # noqa: BLE001
+                pass
+            await asyncio.sleep(0.03)
+            if generation != self._selection_generation:
+                return
+            if (self._input.value or "") != text:
+                self._pending_cursor = None
+                self._pending_text = None
+                return
         self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
         self._pending_cursor = None
         self._pending_text = None
         self.page.update(self._input)
 
     def _insert_at_cursor(self, token: str) -> None:
-        """在最近一次光标/选区处插入 token：有选中文字则替换，光标停在 token 之后。"""
+        """在最近一次光标/选区处插入 token：有选中文字则替换，光标停在 token 之后；
+        还没拿到光标（或选区丢失）时直接插到末尾。"""
         text = self._input.value or ""
         new_text, cursor = MobileController.insert_text_at(text, token, self._input_selection)
         self._set_input_value_at(new_text, cursor)
 
     def _clear_input(self, _event=None) -> None:
         self._cancel_pending_cursor()
-        self._input_selection = (0, 0)
+        self._input_selection = None
         self._input.value = ""
         self._input.selection = ft.TextSelection(base_offset=0, extent_offset=0)
         self._reset_input_choices()
@@ -768,6 +790,8 @@ class MobileApp:
             self._input.selection = ft.TextSelection(
                 base_offset=len(text), extent_offset=len(text)
             )
+        else:
+            self._input_selection = None
 
     def _insert_text(self, token: str) -> None:
         # 快捷符号按当前光标/选区插入：有选中内容就替换，光标停在符号之后
@@ -2743,7 +2767,7 @@ class MobileApp:
                     asset.url,
                     dest,
                     progress=on_progress,
-                    threads=8,
+                    threads=16,
                 )
             except UpdateError as exc:
                 result["error"] = str(exc)

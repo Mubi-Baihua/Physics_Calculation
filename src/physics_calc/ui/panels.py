@@ -1863,6 +1863,8 @@ class SettingsPage(QWidget):
     editRequested = Signal(str)
     #: 点击了「检查更新」
     checkUpdateRequested = Signal()
+    #: 点击了下载进度条右侧的「取消下载」
+    cancelUpdateRequested = Signal()
 
     def __init__(
         self,
@@ -1896,23 +1898,26 @@ class SettingsPage(QWidget):
         layout.addWidget(self._divider())
 
         # -- 版本与更新 ---------------------------------------------------
-        version_row = QHBoxLayout()
-        version_row.setSpacing(10)
+        # 版本号单独占一行（Preview 版本号较长，和其它控件挤一行会被截断），
+        # 自动更新开关与检查更新按钮放在下一行右侧。
         self.version_label = QLabel(f"Physics Calculation 版本：{__version__}")
-        self.version_label.setWordWrap(False)
+        self.version_label.setWordWrap(True)
         self.version_label.setMinimumWidth(0)
-        self.version_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        version_row.addWidget(self.version_label, 1)
+        self.version_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        layout.addWidget(self.version_label)
 
+        update_row = QHBoxLayout()
+        update_row.setSpacing(10)
+        update_row.addStretch(1)
         self.auto_update = QCheckBox("自动更新")
         self.auto_update.setChecked(self._stored_auto_update())
         self.auto_update.toggled.connect(self._remember_auto_update)
-        version_row.addWidget(self.auto_update)
+        update_row.addWidget(self.auto_update)
 
         self.check_button = QPushButton("检查更新")
         self.check_button.clicked.connect(self._check_update)
-        version_row.addWidget(self.check_button)
-        layout.addLayout(version_row)
+        update_row.addWidget(self.check_button)
+        layout.addLayout(update_row)
 
         self.update_hint = QLabel("")
         self.update_hint.setObjectName("Section")
@@ -1920,21 +1925,23 @@ class SettingsPage(QWidget):
         self.update_hint.hide()
         layout.addWidget(self.update_hint)
 
-        # 下载进度只在设置页显示，下载期间主界面照常可用
+        # 下载进度只在设置页显示，下载期间主界面照常可用。
+        # 版式同 F_HamLog 模板：细线系统进度条（自带「下载更新 33%」文字）+ 取消下载按钮。
         self.progress_box = QWidget()
-        progress_layout = QVBoxLayout(self.progress_box)
+        progress_layout = QHBoxLayout(self.progress_box)
         progress_layout.setContentsMargins(0, 0, 0, 0)
-        progress_layout.setSpacing(4)
+        progress_layout.setSpacing(8)
         self.update_progress = QProgressBar()
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(0)
-        # 百分比统一放在下方「已下载 / 共多少 MB」那一行，进度条内不重复显示
-        self.update_progress.setTextVisible(False)
-        progress_layout.addWidget(self.update_progress)
-        self.update_progress_text = QLabel("")
-        self.update_progress_text.setObjectName("Section")
-        self.update_progress_text.setWordWrap(True)
-        progress_layout.addWidget(self.update_progress_text)
+        self.update_progress.setTextVisible(True)
+        self.update_progress.setFormat("下载更新 %p%")
+        theme.style_native_progress(self.update_progress)
+        progress_layout.addWidget(self.update_progress, 1)
+        self.cancel_update_button = QPushButton("取消下载")
+        self.cancel_update_button.clicked.connect(self.cancelUpdateRequested.emit)
+        self.cancel_update_button.hide()
+        progress_layout.addWidget(self.cancel_update_button)
         self.progress_box.hide()
         layout.addWidget(self.progress_box)
         layout.addWidget(self._divider())
@@ -2072,18 +2079,16 @@ class SettingsPage(QWidget):
             self.progress_box.hide()
             return
         self.progress_box.show()
+        self.cancel_update_button.setVisible(active)
         if total > 0:
             percent = max(0, min(100, int(done * 100 / total)))
             self.update_progress.setRange(0, 100)
             self.update_progress.setValue(percent)
-            self.update_progress_text.setText(
-                f"已下载 {done / 1048576:.1f} MB / 共 "
-                f"{total / 1048576:.1f} MB（{percent}%）"
-            )
+            self.update_progress.setFormat("下载更新 %p%")
         else:
             # 还在探测下载源 / 未知总大小：忙碌态
             self.update_progress.setRange(0, 0)
-            self.update_progress_text.setText("正在连接下载源…")
+            self.update_progress.setFormat("正在连接下载源…")
 
     def _check_update(self) -> None:
         self.checkUpdateRequested.emit()

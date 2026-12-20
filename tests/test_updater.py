@@ -297,6 +297,95 @@ def test_multithread_download() -> None:
         server.server_close()
 
 
+def test_installer_cleanup() -> None:
+    """启动清理：只删当前渠道、版本 <= 当前版本的本程序安装包（含 .part 残留）。"""
+    check(
+        updater.parse_installer_name("Physics Calculation 1.0.2651.3 setup.exe")
+        == ("1.0.2651.3", "release"),
+        "识别正式版 Windows 安装包（空格）",
+    )
+    check(
+        updater.parse_installer_name("Physics.Calculation.1.0.2651.3.setup.exe")
+        == ("1.0.2651.3", "release"),
+        "识别浏览器下载后的点分文件名",
+    )
+    check(
+        updater.parse_installer_name("Physics Calculation Preview 1.0.2612201424 setup.exe")
+        == ("1.0.2612201424", "preview"),
+        "识别 Preview 版 Windows 安装包",
+    )
+    check(
+        updater.parse_installer_name("PhysicsCalculation-1.0.2651.1-arm64-v8a.apk")
+        == ("1.0.2651.1", "release"),
+        "识别正式版 APK",
+    )
+    check(
+        updater.parse_installer_name("PhysicsCalculation-Preview-1.0.2612201424-arm64-v8a.apk")
+        == ("1.0.2612201424", "preview"),
+        "识别 Preview 版 APK",
+    )
+    check(
+        updater.parse_installer_name("PhysicsCalculation-Preview-1.0.2612201424-arm64-v8a.apk.part")
+        == ("1.0.2612201424", "preview"),
+        "识别未下载完的 .part 安装包",
+    )
+    check(updater.parse_installer_name("PhysicsCalculation-Android-APK.zip") is None, "zip 不算安装包")
+    check(updater.parse_installer_name("notes.txt") is None, "无关文件不匹配")
+
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        removed_names = [
+            "Physics Calculation 1.0.2651.1 setup.exe",
+            "Physics.Calculation.1.0.2651.3.setup.exe",  # 当前版本也要删
+            "PhysicsCalculation-1.0.2651.2-arm64-v8a.apk",
+            "Physics Calculation 1.0.2651.2 setup.exe.part",  # 中断的下载残留
+        ]
+        kept_names = [
+            "Physics Calculation 1.0.2651.4 setup.exe",  # 比当前版本新，保留
+            "PhysicsCalculation-1.0.2651.4-arm64-v8a.apk",
+            "Physics Calculation Preview 1.0.2612201418 setup.exe",  # 另一渠道
+            "PhysicsCalculation-Preview-1.0.2612201418-arm64-v8a.apk",
+            "PhysicsCalculation-Android-APK.zip",
+            "未确认 750135.crdownload",
+        ]
+        for name in removed_names + kept_names:
+            (folder / name).write_bytes(b"x")
+        (folder / "Physics Calculation 1.0.2651.1 setup.exe.dir").mkdir()
+        removed = updater.cleanup_installers(folder, "1.0.2651.3")
+        check(
+            sorted(path.name for path in removed) == sorted(removed_names),
+            f"删除当前及之前版本的安装包：{[p.name for p in removed]}",
+        )
+        for name in kept_names:
+            check((folder / name).exists(), f"保留 {name}")
+        check(
+            (folder / "Physics Calculation 1.0.2651.1 setup.exe.dir").is_dir(),
+            "同名文件夹不删除",
+        )
+        check(updater.cleanup_installers(folder, "1.0.2651.3") == [], "再次清理没有可删文件")
+
+        # Preview 渠道：只清 Preview 安装包，且只删不高于当前 Preview 版本
+        preview_older = "PhysicsCalculation-Preview-1.0.2612201418-arm64-v8a.apk"
+        preview_newer = "PhysicsCalculation-Preview-1.0.2612201424-arm64-v8a.apk"
+        (folder / preview_older).write_bytes(b"x")
+        (folder / preview_newer).write_bytes(b"x")
+        preview_setup = "Physics Calculation Preview 1.0.2612201418 setup.exe"
+        removed = updater.cleanup_installers(folder, "Preview 1.0.2612201420")
+        check(
+            sorted(path.name for path in removed) == sorted([preview_older, preview_setup]),
+            f"Preview 版只清旧 Preview 包：{[path.name for path in removed]}",
+        )
+        check(not (folder / preview_setup).exists(), "旧 Preview 安装包被删除")
+        check((folder / preview_newer).exists(), "更新版本的 Preview 包保留")
+        check(
+            (folder / "Physics Calculation 1.0.2651.4 setup.exe").exists(),
+            "Preview 清理不碰正式版安装包",
+        )
+
+    check(updater.cleanup_installers(Path(directory) / "missing", "1.0.2651.3") == [], "目录不存在时静默返回")
+    check(updater.cleanup_installers(Path(directory), "not-a-version") == [], "当前版本非法时不清理")
+
+
 def main() -> int:
     for function in (
         test_versions,
@@ -305,6 +394,7 @@ def main() -> int:
         test_release_api,
         test_next_version,
         test_multithread_download,
+        test_installer_cleanup,
     ):
         function()
         print(f"  ok  {function.__name__}")

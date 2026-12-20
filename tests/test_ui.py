@@ -585,5 +585,56 @@ class UiHelperTests(unittest.TestCase):
                 )
 
 
+    def test_update_progress_row_matches_hamlog_template(self) -> None:
+        """设置页下载进度条：原生细线样式，自带“下载更新 33%”文字与“取消下载”按钮。"""
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {storage.ENV_OVERRIDE: directory}):
+                page = SettingsPage()
+        bar = page.update_progress
+        self.assertTrue(bar.isTextVisible())
+        self.assertEqual(bar.format(), "下载更新 %p%")
+        self.assertNotEqual(bar.style(), self.app.style(), "进度条单独套原生样式")
+        self.assertTrue(bar.property("nativeProgressStyle"), "进度条单独套 Windows 原生样式")
+        self.assertNotEqual(bar.style(), self.app.style(), "不沿用 Fusion 的粗进度条样式")
+        self.assertEqual(page.cancel_update_button.text(), "取消下载")
+        self.assertTrue(page.cancel_update_button.isHidden())
+
+        page.set_update_progress(1, 3, active=True)
+        self.assertFalse(page.progress_box.isHidden())
+        self.assertEqual(bar.value(), 33)
+        self.assertEqual(bar.format(), "下载更新 %p%")
+        self.assertFalse(page.cancel_update_button.isHidden())
+
+        clicked = []
+        page.cancelUpdateRequested.connect(lambda: clicked.append(True))
+        page.cancel_update_button.click()
+        self.assertEqual(clicked, [True], "点击取消下载发出信号")
+
+        page.set_update_progress(0, 0, active=True)
+        self.assertEqual((bar.minimum(), bar.maximum()), (0, 0), "探测下载源时显示忙碌态")
+        self.assertEqual(bar.format(), "正在连接下载源…")
+
+        page.set_update_progress(100, 100, active=False)
+        self.assertEqual(bar.value(), 100)
+        self.assertTrue(page.cancel_update_button.isHidden(), "下载结束后不再显示取消按钮")
+
+        page.set_update_progress(0, 0, active=False)
+        self.assertTrue(page.progress_box.isHidden())
+
+        # 版本号单独一行，不与「自动更新 / 检查更新」挤在一起，长 Preview 版本号也能显示全
+        self.assertTrue(page.version_label.wordWrap())
+        layout = page.layout()
+        self.assertTrue(
+            any(layout.itemAt(i).widget() is page.version_label for i in range(layout.count())),
+            "版本号应是独立一行",
+        )
+        for i in range(layout.count()):
+            item = layout.itemAt(i)
+            sub = item.layout()
+            if sub is not None:
+                widgets = [sub.itemAt(j).widget() for j in range(sub.count())]
+                self.assertNotIn(page.version_label, widgets, "版本号不应再放进横向控件行")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -160,6 +160,13 @@ class UpdateManager(QObject):
 
         threading.Thread(target=work, name="update-check", daemon=True).start()
 
+    def cancel(self) -> None:
+        """请求取消当前下载：后台线程检测到后停止并把临时文件清掉。"""
+        if not self._downloading:
+            return
+        self._cancel.set()
+        self.hintChanged.emit("正在取消下载…")
+
     def _on_check_done(self, manual: bool, update: object, error: object) -> None:
         self._checking = False
         if error:
@@ -219,7 +226,7 @@ class UpdateManager(QObject):
                     asset.url,
                     dest,
                     progress=on_progress,
-                    threads=8,
+                    threads=16,
                     cancel=self._cancel,
                 )
                 self._downloadDone.emit(path, None)
@@ -233,6 +240,9 @@ class UpdateManager(QObject):
     def _on_progress(self, done: object, total: object) -> None:
         self.done = int(done or 0)
         self.total = int(total or 0)
+        if self._cancel.is_set():
+            # 用户已在取消：不再用新的下载进度覆盖「正在取消下载…」
+            return
         if self.total:
             # 顶部只写「正在下载新版本 X…」，百分比与 MB 数由设置页下方那行显示
             self.message = (
@@ -245,6 +255,15 @@ class UpdateManager(QObject):
     def _on_download_done(self, path: object, error: object) -> None:
         self._downloading = False
         self.busyChanged.emit(False)
+        if self._cancel.is_set() or str(error or "") == "已取消下载":
+            # 用户主动取消不算失败：不弹错误框，收起进度并保留当前版本
+            self._cancel.clear()
+            self.downloaded = None
+            self.done = 0
+            self.total = 0
+            self.message = "已取消下载更新。"
+            self.hintChanged.emit(self.message)
+            return
         if error or not path:
             self.message = str(error or "下载失败")
             self.hintChanged.emit(self.message)
