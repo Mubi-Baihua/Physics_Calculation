@@ -2563,7 +2563,7 @@ class MobileApp:
             percent = max(0, min(100, int(self._dl_done * 100 / self._dl_total)))
             bar.value = percent / 100
             text.value = (
-                f"已下载 {self._dl_done / 1048576:.1f} MB / "
+                f"已下载 {self._dl_done / 1048576:.1f} MB / 共 "
                 f"{self._dl_total / 1048576:.1f} MB（{percent}%）"
             )
         elif self._update_busy:
@@ -2697,10 +2697,8 @@ class MobileApp:
             self._dl_done = int(state["done"])
             self._dl_total = int(state["total"] or self._dl_total)
             if self._dl_total > 0:
-                self._update_message = (
-                    f"正在下载新版本 {update.version}"
-                    f"（{self._dl_done * 100 // self._dl_total}%）…"
-                )
+                # 顶部只写「正在下载新版本 X…」，百分比与 MB 数在下方进度文字里
+                self._update_message = f"正在下载新版本 {update.version}…"
                 if self._update_hint is not None:
                     self._update_hint.value = self._update_message
                     self._update_hint.visible = True

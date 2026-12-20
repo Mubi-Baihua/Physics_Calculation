@@ -1931,8 +1931,8 @@ class SettingsPage(QWidget):
         self.update_progress = QProgressBar()
         self.update_progress.setRange(0, 100)
         self.update_progress.setValue(0)
-        self.update_progress.setTextVisible(True)
-        self.update_progress.setFormat("%p%")
+        # 百分比统一放在下方「已下载 / 共多少 MB」那一行，进度条内不重复显示
+        self.update_progress.setTextVisible(False)
         progress_layout.addWidget(self.update_progress)
         self.update_progress_text = QLabel("")
         self.update_progress_text.setObjectName("Section")
@@ -2079,14 +2079,13 @@ class SettingsPage(QWidget):
             percent = max(0, min(100, int(done * 100 / total)))
             self.update_progress.setRange(0, 100)
             self.update_progress.setValue(percent)
-            self.update_progress.setFormat(f"{percent}%")
             self.update_progress_text.setText(
-                f"已下载 {done / 1048576:.1f} MB / {total / 1048576:.1f} MB"
+                f"已下载 {done / 1048576:.1f} MB / 共 "
+                f"{total / 1048576:.1f} MB（{percent}%）"
             )
         else:
             # 还在探测下载源 / 未知总大小：忙碌态
             self.update_progress.setRange(0, 0)
-            self.update_progress.setFormat("")
             self.update_progress_text.setText("正在连接下载源…")
 
     def _check_update(self) -> None:

@@ -197,9 +197,9 @@ class UpdateManager(QObject):
         self.done = int(done or 0)
         self.total = int(total or 0)
         if self.total:
+            # 顶部只写「正在下载新版本 X…」，百分比与 MB 数由设置页下方那行显示
             self.message = (
-                f"正在下载新版本 {self.current.version if self.current else ''}"
-                f"（{self.done * 100 // self.total}%）…"
+                f"正在下载新版本 {self.current.version if self.current else ''}…"
             )
         self.progressChanged.emit(self.done, self.total)
         if self.total:
