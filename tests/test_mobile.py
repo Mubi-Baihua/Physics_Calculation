@@ -480,6 +480,91 @@ def test_json_editing() -> None:
     check(controller.json_text("formulas")[0] == content, "恢复默认数据后原文恢复")
 
 
+def test_app_reuses_existing_update_installer_if_flet_available() -> None:
+    """守卫测试：更新目录已有同名完整安装包时不再下载，直接进入安装确认。"""
+    try:
+        import asyncio
+        from unittest.mock import patch
+
+        import flet as ft  # noqa: F401
+    except ImportError:
+        print("  skip test_app_reuses_existing_update_installer_if_flet_available（未安装 flet）")
+        return
+
+    from physics_calc.core import updater
+    from physics_calc.core.updater import ReleaseAsset, ReleaseInfo
+    from physics_calc.mobile.app import MobileApp
+
+    class FakePage:
+        height = 800
+        width = 400
+
+        def __init__(self) -> None:
+            self.tasks: list[tuple] = []
+            self.dialogs: list = []
+
+        def update(self, *controls) -> None:
+            pass
+
+        def run_task(self, handler, *args, **kwargs):
+            self.tasks.append((handler, args, kwargs))
+
+        def show_dialog(self, dialog) -> None:
+            self.dialogs.append(dialog)
+
+        def pop_dialog(self) -> None:
+            if self.dialogs:
+                self.dialogs.pop()
+
+    name = "Physics Calculation 1.0.2651.9 setup.exe"
+    asset = ReleaseAsset(name, "https://example.com/setup.exe", 5)
+    update = ReleaseInfo("1.0.2651.9", "v1.0.2651.9", "", "", "", "", (asset,))
+
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        existing = folder / name
+        existing.write_bytes(b"12345")
+
+        page = FakePage()
+        app = MobileApp(page)
+        app._platform_for_asset = lambda: "windows"
+        app._update_dest_dir = lambda: folder
+        shown: list[tuple[str, bool]] = []
+        app._show_install_dialog = lambda update, reused=False: shown.append(
+            (update.version, reused)
+        )
+        with patch.object(updater, "download_file", side_effect=AssertionError("不应再下载")):
+            asyncio.run(app._download_update_task(update))
+        check(shown == [("1.0.2651.9", True)], f"已有安装包直接进入安装确认：{shown}")
+        check(app._downloaded_update == str(existing), "使用已有的安装包路径")
+        check((app._dl_done, app._dl_total) == (5, 5), "进度直接记满")
+        check(not app._update_busy, "不进入下载状态")
+        check("已找到" in app._update_message, f"提示复用已有安装包：{app._update_message}")
+
+        # 同名但大小不符（未下完 / 损坏）仍要重新下载
+        existing.write_bytes(b"12")
+        page2 = FakePage()
+        app2 = MobileApp(page2)
+        app2._platform_for_asset = lambda: "windows"
+        app2._update_dest_dir = lambda: folder
+        shown2: list[tuple[str, bool]] = []
+        app2._show_install_dialog = lambda update, reused=False: shown2.append(
+            (update.version, reused)
+        )
+        calls: list[object] = []
+
+        def fake_download(url, dest, **kwargs):
+            calls.append(dest)
+            Path(dest).write_bytes(b"12345")
+            return Path(dest)
+
+        with patch.object(updater, "download_file", side_effect=fake_download):
+            asyncio.run(app2._download_update_task(update))
+        check(len(calls) == 1, "大小不符时重新下载")
+        check(shown2 == [("1.0.2651.9", False)], "重新下载完成后再弹安装确认")
+        check(app2._downloaded_update == str(existing), "下载后的路径")
+
+
 def main() -> int:
     for function in (
         test_normalize_name,
@@ -489,6 +574,7 @@ def main() -> int:
         test_variables_and_constants,
         test_variable_persistence,
         test_app_cursor_insertion_if_flet_available,
+        test_app_reuses_existing_update_installer_if_flet_available,
         test_formula_and_unit_tables,
         test_json_editing,
     ):

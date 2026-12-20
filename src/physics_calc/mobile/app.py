@@ -2745,6 +2745,24 @@ class MobileApp:
         if asset is None:
             self._set_update_message("当前平台没有可用的安装包。")
             return
+        dest = self._update_dest_dir() / asset.name
+        existing = updater.find_existing_installer(
+            dest.parent, asset.name, int(asset.size or 0)
+        )
+        if existing is not None:
+            # 更新缓存目录里已有同名且完整的安装包：不再重复下载，直接进入安装确认
+            self._downloaded_update = str(existing)
+            self._dl_done = self._dl_total = int(asset.size or 0)
+            if not self._dl_total:
+                try:
+                    self._dl_done = self._dl_total = existing.stat().st_size
+                except OSError:
+                    self._dl_done = self._dl_total = 0
+            self._dl_version = update.version
+            self._set_update_message(f"已找到已下载的新版本 {update.version}，直接安装。")
+            self._sync_update_progress()
+            self._show_install_dialog(update, reused=True)
+            return
         self._update_busy = True
         self._downloaded_update = None
         self._dl_done = 0
@@ -2752,7 +2770,6 @@ class MobileApp:
         self._dl_version = update.version
         self._set_update_message(f"正在下载新版本 {update.version}…")
         self._sync_update_progress()
-        dest = self._update_dest_dir() / asset.name
 
         state = {"done": 0, "total": asset.size or 0}
         result: dict[str, object] = {}
@@ -2802,7 +2819,8 @@ class MobileApp:
         self._sync_update_progress()
         self._show_install_dialog(update)
 
-    def _show_install_dialog(self, update: ReleaseInfo) -> None:
+    def _show_install_dialog(self, update: ReleaseInfo, *, reused: bool = False) -> None:
+        """下载完成或复用已有安装包后询问是否立即安装。"""
         def install(_event) -> None:
             self.page.pop_dialog()
             self.page.run_task(self._install_downloaded_task)
@@ -2812,9 +2830,14 @@ class MobileApp:
 
         dialog = ft.AlertDialog(
             modal=True,
-            title=ft.Text("下载完成", size=17),
+            title=ft.Text("安装包已存在" if reused else "下载完成", size=17),
             content=ft.Text(
-                f"新版本 {update.version} 已下载完成，是否现在安装？", size=14
+                (
+                    f"新版本 {update.version} 的安装包已下载过，无需重复下载。是否现在安装？"
+                    if reused
+                    else f"新版本 {update.version} 已下载完成，是否现在安装？"
+                ),
+                size=14,
             ),
             actions=[
                 ft.TextButton(content="稍后", on_click=later),

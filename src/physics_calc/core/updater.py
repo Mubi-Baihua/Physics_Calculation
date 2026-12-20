@@ -580,6 +580,31 @@ def _cleanup(path: Path) -> None:
         pass
 
 
+def find_existing_installer(
+    directory: str | os.PathLike[str],
+    name: str,
+    expected_size: int = 0,
+) -> Path | None:
+    """在 ``directory`` 里查找已下载完整的同名安装包。
+
+    * 文件不存在、不是普通文件或无法访问时返回 None；
+    * 已知安装包大小（``expected_size > 0``）时要求文件大小完全一致，
+      大小不符视为未下完 / 损坏，返回 None 让调用方重新下载；
+    * 大小未知（``expected_size <= 0``）时同名文件即视为已下载。
+    """
+    if not name:
+        return None
+    try:
+        path = Path(directory) / name
+        if not path.is_file():
+            return None
+        if expected_size > 0 and path.stat().st_size != int(expected_size):
+            return None
+        return path
+    except OSError:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # 安装包清理：启动时删除当前版本及更早版本的本程序安装包
 # ---------------------------------------------------------------------------

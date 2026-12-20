@@ -1,7 +1,8 @@
 """桌面端在线更新流程（PySide6）。
 
 * 启动时（勾选「自动更新」）或点「检查更新」时在后台线程请求 GitHub Release；
-* 发现新版本 → 弹窗询问是否下载 → 确认后在后台下载，进度只显示在设置页，
+* 发现新版本 → 弹窗询问是否下载 → 确认后先在下载目录里找同名且完整的安装包，
+  找到就直接进入安装确认、不再下载；否则在后台下载，进度只显示在设置页，
   下载期间界面照常可用；
 * 下载完成 → 弹窗询问是否现在安装 → 确认后启动安装程序并退出当前程序。
 """
@@ -196,6 +197,25 @@ class UpdateManager(QObject):
         if asset is None:
             self.hintChanged.emit("当前平台没有可用的安装包。")
             return
+        download_dir = default_download_dir()
+        dest = download_dir / asset.name
+        existing = updater.find_existing_installer(
+            download_dir, asset.name, int(asset.size or 0)
+        )
+        if existing is not None:
+            # 下载目录里已有同名且完整的安装包：不再重复下载，直接进入安装确认
+            self.downloaded = existing
+            self.done = self.total = int(asset.size or 0)
+            if not self.total:
+                try:
+                    self.total = self.done = existing.stat().st_size
+                except OSError:
+                    pass
+            self.message = f"已找到已下载的新版本 {update.version}，直接安装。"
+            self.hintChanged.emit(self.message)
+            self.progressChanged.emit(self.done, self.total)
+            self._prompt_install(update.version, reused=True)
+            return
         self._downloading = True
         self._cancel.clear()
         self.done = 0
@@ -205,7 +225,6 @@ class UpdateManager(QObject):
         self.busyChanged.emit(True)
         self.hintChanged.emit(self.message)
         self.progressChanged.emit(self.done, self.total)
-        dest = default_download_dir() / asset.name
         self._job_id += 1
         job = self._job_id
 
@@ -275,17 +294,28 @@ class UpdateManager(QObject):
             return
         self.downloaded = Path(str(path))
         self.done = self.total or self.done
-        self.message = f"新版本 {self.current.version if self.current else ''} 已下载完成。"
+        version = self.current.version if self.current else ""
+        self.message = f"新版本 {version} 已下载完成。"
         self.hintChanged.emit(self.message)
         self.progressChanged.emit(self.done, self.total)
-        version = self.current.version if self.current else ""
+        self._prompt_install(version)
+
+    def _prompt_install(self, version: str, *, reused: bool = False) -> None:
+        """询问是否立即安装：``reused`` 表示复用下载目录里已有的安装包、没有重新下载。"""
         box = QMessageBox(self.parent() if isinstance(self.parent(), QWidget) else None)
         box.setIcon(QMessageBox.Question)
-        box.setWindowTitle("下载完成")
-        box.setText(
-            f"新版本 {version} 已下载完成：\n{self.downloaded}\n\n是否现在安装？"
-            "安装程序会自动启动，当前程序随后退出。"
-        )
+        if reused:
+            box.setWindowTitle("安装包已存在")
+            box.setText(
+                f"新版本 {version} 的安装包已在下载目录中：\n{self.downloaded}\n\n"
+                "是否现在安装？安装程序会自动启动，当前程序随后退出。"
+            )
+        else:
+            box.setWindowTitle("下载完成")
+            box.setText(
+                f"新版本 {version} 已下载完成：\n{self.downloaded}\n\n是否现在安装？"
+                "安装程序会自动启动，当前程序随后退出。"
+            )
         install_btn = box.addButton("立即安装", QMessageBox.AcceptRole)
         box.addButton("稍后", QMessageBox.RejectRole)
         box.setDefaultButton(install_btn)

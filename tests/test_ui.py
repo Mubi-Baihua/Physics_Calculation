@@ -636,5 +636,42 @@ class UiHelperTests(unittest.TestCase):
                 self.assertNotIn(page.version_label, widgets, "版本号不应再放进横向控件行")
 
 
+    def test_update_reuses_existing_installer_in_download_dir(self) -> None:
+        """下载目录已有同名且完整的安装包时，点「下载更新」不再重复下载，直接进入安装确认。"""
+        from physics_calc.core.updater import ReleaseAsset, ReleaseInfo
+        from physics_calc.ui import update_ui
+
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            asset = ReleaseAsset(
+                "Physics Calculation 1.0.2651.9 setup.exe",
+                "https://example.com/setup.exe",
+                5,
+            )
+            update = ReleaseInfo("1.0.2651.9", "v1.0.2651.9", "", "", "", "", (asset,))
+            existing = folder / asset.name
+            existing.write_bytes(b"12345")
+
+            manager = update_ui.UpdateManager()
+            manager.current = update
+            hints: list[str] = []
+            prompts: list[tuple[str, bool]] = []
+            manager.hintChanged.connect(hints.append)
+            manager._prompt_install = lambda version, reused=False: prompts.append(
+                (version, reused)
+            )
+            with patch.object(update_ui, "default_download_dir", return_value=folder), patch.object(
+                update_ui.updater, "download_file", side_effect=AssertionError("不应再下载")
+            ):
+                manager.start_download()
+
+            self.assertEqual(prompts, [("1.0.2651.9", True)], "直接进入安装确认")
+            self.assertEqual(manager.downloaded, existing, "复用下载目录中的安装包")
+            self.assertEqual((manager.done, manager.total), (5, 5))
+            self.assertFalse(manager.busy, "没有发起下载")
+            self.assertIn("已找到", manager.message)
+            self.assertTrue(any("已找到" in text for text in hints))
+
+
 if __name__ == "__main__":
     unittest.main()

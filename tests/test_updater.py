@@ -386,6 +386,35 @@ def test_installer_cleanup() -> None:
     check(updater.cleanup_installers(Path(directory), "not-a-version") == [], "当前版本非法时不清理")
 
 
+def test_existing_installer_lookup() -> None:
+    """下载前复用检测：同名且大小一致的安装包才算已下载，否则重新下载。"""
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        name = "Physics Calculation 1.0.2651.9 setup.exe"
+        target = folder / name
+        check(updater.find_existing_installer(folder, name, 5) is None, "文件不存在返回 None")
+        target.write_bytes(b"12345")
+        check(
+            updater.find_existing_installer(folder, name, 5) == target,
+            "同名且大小一致视为已下载",
+        )
+        check(
+            updater.find_existing_installer(folder, name, 0) == target,
+            "大小未知时同名文件即可复用",
+        )
+        check(updater.find_existing_installer(folder, name, 99) is None, "大小不符视为未下完")
+        check(updater.find_existing_installer(folder, "", 5) is None, "空文件名返回 None")
+        (folder / "same-name-dir").mkdir()
+        check(
+            updater.find_existing_installer(folder, "same-name-dir", 0) is None,
+            "同名目录不算安装包",
+        )
+        check(
+            updater.find_existing_installer(folder / "missing", name, 5) is None,
+            "目录不存在返回 None",
+        )
+
+
 def main() -> int:
     for function in (
         test_versions,
@@ -395,6 +424,7 @@ def main() -> int:
         test_next_version,
         test_multithread_download,
         test_installer_cleanup,
+        test_existing_installer_lookup,
     ):
         function()
         print(f"  ok  {function.__name__}")
