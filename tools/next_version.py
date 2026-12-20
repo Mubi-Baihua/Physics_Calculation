@@ -11,14 +11,16 @@
 
 所以 2026 年第 51 周的第一个版本号形如 ``1.0.2651.1``。
 
+Preview 版本规则独立：``Preview 主版本.次版本.两位年份两位月份两位日期两位时两位分``，
+直接取北京时间（UTC+8）的精确年月日时分，例如 ``Preview 1.0.2612201418``；
+Preview 发布不把版本号写回分支，只在构建时临时注入。
+
 用法::
 
     python tools/next_version.py             # 只打印下一个正式版版本号
     python tools/next_version.py --apply     # 同时写回 __init__.py
-    python tools/next_version.py --preview   # 打印 / 写入 Preview 版本号
-
-Preview 版本与正式版共用同一套递增序号，只在版本号前加 ``Preview``
-（例如 ``Preview1.0.2651.4``），对应的 Git 标签为 ``Preview-v1.0.2651.4``。
+    python tools/next_version.py --preview   # 打印 Preview 版本号（不写回）
+    python tools/next_version.py --set "Preview 1.0.2612201418"  # 写入指定版本号
 """
 
 from __future__ import annotations
@@ -70,6 +72,8 @@ def _git_tags() -> list[str]:
 
 
 PREVIEW_PREFIX = "Preview"
+#: Preview 版本统一使用北京时间（UTC+8），与运行环境时区无关
+PREVIEW_TZ = _dt.timezone(_dt.timedelta(hours=8))
 
 
 def is_preview_version(version: str) -> bool:
@@ -80,8 +84,27 @@ def is_preview_version(version: str) -> bool:
 def strip_preview_prefix(version: str) -> str:
     text = (version or "").strip()
     if is_preview_version(text):
-        return text[len(PREVIEW_PREFIX):]
+        return text[len(PREVIEW_PREFIX):].strip()
     return text
+
+
+def preview_version(
+    current: str,
+    *,
+    now: _dt.datetime | None = None,
+) -> str:
+    """按精确年月日时分（北京时间）生成 Preview 版本号。"""
+    numbers = re.findall(r"\d+", strip_preview_prefix(current))
+    major = int(numbers[0]) if numbers else 1
+    minor = int(numbers[1]) if len(numbers) > 1 else 0
+    moment = now or _dt.datetime.now(PREVIEW_TZ)
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(PREVIEW_TZ)
+    stamp = (
+        f"{moment.year % 100:02d}{moment.month:02d}{moment.day:02d}"
+        f"{moment.hour:02d}{moment.minute:02d}"
+    )
+    return f"{PREVIEW_PREFIX} {major}.{minor}.{stamp}"
 
 
 def next_version(
@@ -90,18 +113,24 @@ def next_version(
     today: _dt.date | None = None,
     existing: list[str] | tuple[str, ...] = (),
     preview: bool = False,
+    now: _dt.datetime | None = None,
 ) -> str:
-    """按规则算出下一个版本号（``preview=True`` 时带 ``Preview`` 前缀）。"""
-    numbers = re.findall(r"\d+", current or "")
+    """按规则算出下一个版本号。
+
+    ``preview=True`` 时返回按年月日时分生成的 Preview 版本号；
+    正式版仍按 ``主.次.年周.序号`` 递增（忽略 Preview 标签）。
+    """
+    numbers = re.findall(r"\d+", strip_preview_prefix(current))
     major = int(numbers[0]) if numbers else 1
     minor = int(numbers[1]) if len(numbers) > 1 else 0
+    if preview:
+        return preview_version(current, now=now)
     day = today or _dt.date.today()
     iso = day.isocalendar()
     yy = iso.year % 100
     week = iso.week
     prefix = f"{major}.{minor}.{yy:02d}{week:02d}"
-    # 正式标签 v1.0.2651.1 与 Preview 标签 Preview-v1.0.2651.2 共用序号
-    pattern = re.compile(rf"^(?:Preview-)?v?{re.escape(prefix)}\.(\d+)$", re.IGNORECASE)
+    pattern = re.compile(rf"^v?{re.escape(prefix)}\.(\d+)$")
     seqs = [0]
     for tag in existing:
         match = pattern.match(tag.strip())
@@ -111,29 +140,40 @@ def next_version(
     match = pattern.match(strip_preview_prefix(current))
     if match:
         seqs.append(int(match.group(1)))
-    version = f"{prefix}.{max(seqs) + 1}"
-    return f"{PREVIEW_PREFIX}{version}" if preview else version
+    return f"{prefix}.{max(seqs) + 1}"
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="计算下一个版本号")
     parser.add_argument("--apply", action="store_true", help="把新版本号写回 __init__.py")
-    parser.add_argument("--preview", action="store_true", help="生成带 Preview 前缀的预览版版本号")
+    parser.add_argument("--preview", action="store_true", help="生成 Preview 版本号（年月日时分）")
     parser.add_argument("--today", help="指定日期 YYYY-MM-DD（调试用）")
+    parser.add_argument("--now", help="指定 Preview 时间 YYYY-MM-DDTHH:MM（调试用，按北京时间解释）")
+    parser.add_argument("--set", dest="set_version", help="直接把指定版本号写入 __init__.py")
     parser.add_argument(
         "--existing",
         default=None,
         help="用逗号分隔的已有版本列表（默认读取 git tag）",
     )
     args = parser.parse_args(argv)
+    if args.set_version:
+        version = args.set_version.strip()
+        if not version:
+            parser.error("--set 的版本号不能为空")
+        write_version(version)
+        sys.stdout.write(version + "\n")
+        return 0
     day = _dt.date.fromisoformat(args.today) if args.today else None
+    now = _dt.datetime.fromisoformat(args.now) if args.now else None
     existing = (
         [item.strip() for item in args.existing.split(",") if item.strip()]
         if args.existing is not None
         else _git_tags()
     )
     current = read_version()
-    version = next_version(current, today=day, existing=existing, preview=args.preview)
+    version = next_version(
+        current, today=day, existing=existing, preview=args.preview, now=now
+    )
     if args.apply:
         write_version(version)
     sys.stdout.write(version + "\n")

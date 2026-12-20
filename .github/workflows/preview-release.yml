@@ -1,7 +1,7 @@
 # Preview 发布 Release（仅手动 Run workflow）：
-#   1. 按与正式版相同的规则计算下一个版本号，并在前面加 Preview
-#      （例如 Preview1.0.2651.4），写回 src/physics_calc/__init__.py、提交并打
-#      Preview-v1.0.2651.4 标签；正式版与 Preview 版共用递增序号，互不重复；
+#   1. 按精确年月日时分（北京时间）生成 Preview 版本号，例如
+#      ``Preview 1.0.2612201418``（主.次取自当前 __version__），不写回运行分支、
+#      不提交 main；只通过 build.yml 的临时版本输入注入到本次构建的工作区；
 #   2. 发布说明取自「上一次 Preview 发布标签到本次提交」之间的全部提交；
 #   3. 复用 build.yml 的 preview 渠道打出独立标识 / 独立签名密钥的 Windows 安装包与
 #      Android APK，以 GitHub 预发布（tag 带 Preview 标记）发布；
@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-main
+  group: preview-release
   cancel-in-progress: false
 
 env:
@@ -35,31 +35,35 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: 安装 Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.13'
 
-      - name: 计算 Preview 版本号并写回 __init__.py
+      - name: 计算 Preview 版本号（不写回分支）
         id: version
         run: |
           set -euo pipefail
-          version="$(python tools/next_version.py --apply --preview)"
+          version="$(python tools/next_version.py --preview)"
           base="${version#Preview}"
+          base="${base# }"
           tag="Preview-v${base}"
-          echo "Preview 版本号：${version}（tag ${tag}）"
+          echo "Preview 版本号：${version}（tag ${tag}，基于提交 ${GITHUB_SHA}）"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "VERSION=${version}" >> "$GITHUB_ENV"
           echo "TAG=${tag}" >> "$GITHUB_ENV"
+          git status --short
           git --no-pager diff -- src/physics_calc/__init__.py
 
       - name: 生成发布说明（上次 Preview 发布以来的全部提交与提交人）
         run: |
           set -euo pipefail
           prev="$(git describe --tags --abbrev=0 --match 'Preview-v*' HEAD 2>/dev/null || true)"
+          label="${VERSION#Preview}"
+          label="${label# }"
+          slug="${VERSION// /-}"
           {
             echo "> Preview 预览版本，仅用于提前体验；正式版不会自动更新到 Preview。"
             echo
@@ -79,8 +83,8 @@ jobs:
             echo
             echo "## 安装包"
             echo
-            echo "- Windows：\`Physics Calculation Preview ${VERSION} setup.exe\`"
-            echo "- Android：\`PhysicsCalculation-${VERSION}-arm64-v8a.apk\`"
+            echo "- Windows：\`Physics Calculation Preview ${label} setup.exe\`"
+            echo "- Android：\`PhysicsCalculation-${slug}-arm64-v8a.apk\`"
             echo
             echo "在 Preview 版程序「设置 → 检查更新」中可直接下载并安装新版本。"
           } > release_notes.md
@@ -94,25 +98,6 @@ jobs:
           path: release_notes.md
           retention-days: 7
 
-      - name: 提交版本号并推送 tag
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src/physics_calc/__init__.py
-          if git diff --cached --quiet; then
-            echo "版本号未变化，跳过提交"
-          else
-            git commit -m "chore(preview): ${TAG} [skip ci]"
-          fi
-          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-            echo "::error::标签 ${TAG} 已存在"
-            exit 1
-          fi
-          git tag "${TAG}"
-          git push origin "HEAD:main"
-          git push origin "${TAG}"
-
   build:
     name: 打包 Preview 安装包
     needs: prepare
@@ -120,7 +105,8 @@ jobs:
     with:
       target: both
       channel: preview
-      ref: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+      ref: ${{ github.sha }}
 
   publish:
     name: 发布 GitHub Preview Release
@@ -151,6 +137,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ github.sha }}
         run: |
           set -euo pipefail
           files=()
@@ -163,8 +150,8 @@ jobs:
           fi
           printf '将上传：\n%s\n' "${files[@]}"
           gh release create "${TAG}" "${files[@]}" \
+            --target "${COMMIT}" \
             --title "Physics Calculation ${VERSION}" \
             --notes-file dist/notes/release_notes.md \
             --prerelease \
-            --latest=false \
-            --verify-tag
+            --latest=false

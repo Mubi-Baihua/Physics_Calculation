@@ -147,7 +147,8 @@ def _is_preview_release(payload: dict) -> bool:
 def _parse_release(payload: dict) -> ReleaseInfo:
     tag = str(payload.get("tag_name") or "").strip()
     if tag.lower().startswith("preview-"):
-        version = "Preview" + tag[len("preview-"):].lstrip("vV")
+        # Preview 标签形如 Preview-v1.0.2612201418，对应版本号 Preview 1.0.2612201418
+        version = "Preview " + tag[len("preview-"):].lstrip("vV")
     else:
         version = tag.lstrip("vV")
     version = version or str(payload.get("name") or "").strip()

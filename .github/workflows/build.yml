@@ -7,6 +7,7 @@ name: 打包 Physics Calculation
 #   flet_version    Flet CLI 版本，Android 手机端（flet build apk）用（默认 1.1.4）
 #   python_version Windows 打包用的 Python（默认 3.13）
 #   channel        发布渠道：release 正式版 / preview 预览版（标识、签名密钥、名称不同，可共存）
+#   version        可选：临时覆盖 __version__（仅工作区，不提交；Preview 发布用它注入时间戳版本）
 #
 # 产物只有 Actions 里的 Artifact，不发 Release、不写回仓库分支：
 #   PhysicsCalculation-Windows-Setup   → Physics Calculation <版本> setup.exe
@@ -47,6 +48,10 @@ on:
         options:
           - release
           - preview
+      version:
+        description: '可选：覆盖版本号（例如 "Preview 1.0.2612201418"）'
+        required: false
+        default: ''
   # 也可以被 Release / Preview Release 工作流复用：打包完成后由它把产物挂到 Release 上
   workflow_call:
     inputs:
@@ -75,6 +80,11 @@ on:
         required: false
         type: string
         default: 'release'
+      version:
+        description: '可选：临时覆盖版本号（不提交，仅用于本次构建）'
+        required: false
+        type: string
+        default: ''
       ref:
         description: '要打包的 commit / tag（空则用当前触发提交）'
         required: false
@@ -89,7 +99,9 @@ env:
   PYTHONIOENCODING: 'utf-8'
   PIP_PROGRESS_BAR: 'off'
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  # APP_NAME 是应用显示/安装名称（Preview 只改它）；可执行文件名、窗口标题、图标均保持不变
   APP_NAME: ${{ inputs.channel == 'preview' && 'Physics Calculation Preview' || 'Physics Calculation' }}
+  APP_EXE_NAME: Physics Calculation
 
 jobs:
   # ==========================================================================
@@ -117,6 +129,16 @@ jobs:
           python-version: ${{ inputs.python_version }}
           cache: pip
 
+      - name: 应用版本号覆盖（仅工作区，不提交）
+        if: ${{ inputs.version != '' }}
+        env:
+          OVERRIDE_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python tools/next_version.py --set "$env:OVERRIDE_VERSION"
+          if ($LASTEXITCODE -ne 0) { throw '写入临时版本号失败' }
+          git --no-pager diff -- src/physics_calc/__init__.py
+
       # 版本号唯一来源是 src/physics_calc/__init__.py 的 __version__，
       # 安装包名、程序内「关于」都从这里取，避免两处版本不一致。
       - name: 解析版本号
@@ -124,11 +146,17 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $version = (& python tools/version.py).Trim()
           if (-not $version) { throw '无法从 src/physics_calc/__init__.py 读取版本号' }
-          $numeric = if ($version.StartsWith('Preview')) { $version.Substring(7) } else { $version }
+          $numeric = if ($version.StartsWith('Preview')) { $version.Substring(7).Trim() } else { $version }
+          # Inno 文件版本每段必须是 0-65535 的数字：Preview 时间戳拆成 YY.MMDD.HHmm.0
+          $fileVersion = $numeric
+          if ($version -match '^Preview\s+(\d+)\.(\d+)\.(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$') {
+            $fileVersion = "$($Matches[3]).$($Matches[4])$($Matches[5]).$($Matches[6])$($Matches[7]).0"
+          }
+          $label = $version -replace '^Preview\s+', ''
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "VERSION_NUMERIC=$numeric" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "SETUP_BASE=$env:APP_NAME $version setup" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "版本号：$version（文件版本：$numeric，渠道：${{ inputs.channel }}）"
+          "VERSION_NUMERIC=$fileVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SETUP_BASE=$env:APP_NAME $label setup" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "版本号：$version（文件版本：$fileVersion，渠道：${{ inputs.channel }}）"
 
       - name: 安装依赖
         run: |
@@ -162,7 +190,7 @@ jobs:
             --msvc=latest `
             --enable-plugin=pyside6 `
             --main=src/physics_calc/__main__.py `
-            --output-filename="$env:APP_NAME" `
+            --output-filename="$env:APP_EXE_NAME" `
             --output-folder-name=main `
             --windows-console-mode=disable `
             --windows-icon-from-ico=packaging/app.ico `
@@ -177,7 +205,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $dist = Join-Path $env:GITHUB_WORKSPACE 'main.dist'
-          $exe = Join-Path $dist "$env:APP_NAME.exe"
+          $exe = Join-Path $dist "$env:APP_EXE_NAME.exe"
           if (-not (Test-Path $exe)) {
             $found = @(Get-ChildItem $env:GITHUB_WORKSPACE -Directory -Filter '*.dist' -ErrorAction SilentlyContinue |
                        ForEach-Object { $_.Name })
@@ -225,7 +253,7 @@ jobs:
             "/DMyAppVersion=$env:VERSION",
             "/DMyAppVersionNumeric=$env:VERSION_NUMERIC",
             "/DOutputBaseFilename=$env:SETUP_BASE",
-            "/DMyAppExeName=$env:APP_NAME.exe",
+            "/DMyAppExeName=$env:APP_EXE_NAME.exe",
             "/DRepoRoot=$env:GITHUB_WORKSPACE"
           )
           if ("${{ inputs.channel }}" -eq 'preview') { $isccArgs += '/DIsPreview=1' }
@@ -287,6 +315,15 @@ jobs:
         with:
           python-version: ${{ env.ANDROID_CLI_PYTHON }}
           cache: pip
+
+      - name: 应用版本号覆盖（仅工作区，不提交）
+        if: ${{ inputs.version != '' }}
+        env:
+          OVERRIDE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python tools/next_version.py --set "$OVERRIDE_VERSION"
+          git --no-pager diff -- src/physics_calc/__init__.py
 
       - name: 安装 JDK 17
         uses: actions/setup-java@v5
@@ -394,7 +431,8 @@ jobs:
             exit 1
           fi
           apk="${apks[0]}"
-          final="release_android/PhysicsCalculation-${APP_VERSION}-arm64-v8a.apk"
+          version_slug="${APP_VERSION// /-}"
+          final="release_android/PhysicsCalculation-${version_slug}-arm64-v8a.apk"
           if [ "$apk" != "$final" ]; then mv -f "$apk" "$final"; fi
 
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"

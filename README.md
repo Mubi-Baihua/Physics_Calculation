@@ -268,12 +268,13 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 
 两者流程一致：
 
-1. 检出全部历史，正式版运行 `tools/next_version.py --apply`，Preview 版运行 `tools/next_version.py --apply --preview` 生成新版本号并写回 `src/physics_calc/__init__.py`。版本号形如 `1.0.2651.1`：前两段取自源码里的 `主.次`，第三段 `2651` 是两位年份 `26` + 两位 ISO 周数 `51`，第四段 `1` 是本周第几个版本（正式版 `v*` 与 Preview 版 `Preview-v*` 标签共用序号自动递增）。Preview 版只在版本号前加 `Preview`，例如 `Preview1.0.2651.4`；
-2. 发布说明由「上一次同渠道 Release 标签到本次提交」之间的全部 Git 提交生成，包含提交标题、提交人与日期；
-3. 提交版本号（带 `[skip ci]`）、打标签（正式版 `v<版本>`，Preview 版 `Preview-v<版本数字部分>`），并复用 `build.yml` 对应 `channel` 打出 Windows 安装包与 Android APK，一起作为 Release 资产上传；
-4. 正式版以普通 Release 发布并标记 Latest；Preview 版以 GitHub 预发布（`--prerelease`，不占 Latest）发布。
+1. 正式版运行 `tools/next_version.py --apply` 生成新版本号并写回 `src/physics_calc/__init__.py`：形如 `1.0.2651.1`，前两段取自源码里的 `主.次`，第三段 `2651` 是两位年份 `26` + 两位 ISO 周数 `51`，第四段 `1` 是本周第几个版本（根据已有 `v*` 标签自动递增）；
+2. Preview 版运行 `tools/next_version.py --preview` 按精确年月日时分（北京时间）生成版本号，形如 `Preview 1.0.2612201418`（前两段同样取自当前 `主.次`，`2612201418` 为 `YYMMDDHHmm`）；**Preview 版本号不写回代码分支**，只通过 `build.yml` 的临时版本输入注入到本次构建的工作区，对应标签为 `Preview-v1.0.2612201418`；
+3. 发布说明由「上一次同渠道 Release 标签到本次提交」之间的全部 Git 提交生成，包含提交标题、提交人与日期；
+4. 正式版提交版本号（带 `[skip ci]`）并打 `v<版本>` 标签；Preview 版不提交、不推送分支，只在发布时把 `Preview-v<版本>` 标签指向当前提交；两者都复用 `build.yml` 对应 `channel` 打出 Windows 安装包与 Android APK，一起作为 Release 资产上传；
+5. 正式版以普通 Release 发布并标记 Latest；Preview 版以 GitHub 预发布（`--prerelease`，不占 Latest）发布。
 
-**Preview 与正式版共存**：Preview 渠道使用独立标识与独立签名密钥——Windows 安装包使用不同的 AppId / 安装目录 / 显示名称 `Physics Calculation Preview`；Android 使用独立 applicationId `org.physicsCalculation.physicsCalculation.preview` 和独立固定 keystore `packaging/debug_keystore_preview.b64`（同样 storepass / keypass 为 `android`、别名 `androiddebugkey`，证书 SHA-256 `1A:64:E2:11:67:B0:72:86:11:9C:C3:D9:5C:5F:0E:61:D3:60:33:9F:EA:51:FE:99:C2:39:E2:92:1F:68:DD:4B`），可在同一台设备上与正式版同时安装。
+**Preview 与正式版共存**：Preview 渠道使用独立标识与独立签名密钥——应用显示/安装名称只改为 `Physics Calculation Preview`（图标、可执行文件名、运行窗口标题都不变），Windows 使用不同的 AppId / 安装目录；Android 使用独立 applicationId `org.physicsCalculation.physicsCalculation.preview` 和独立固定 keystore `packaging/debug_keystore_preview.b64`（同样 storepass / keypass 为 `android`、别名 `androiddebugkey`，证书 SHA-256 `1A:64:E2:11:67:B0:72:86:11:9C:C3:D9:5C:5F:0E:61:D3:60:33:9F:EA:51:FE:99:C2:39:E2:92:1F:68:DD:4B`），可在同一台设备上与正式版同时安装。
 
 **更新通道**：`physics_calc.core.updater` 会读取当前 `__version__`——带 `Preview` 时只检查标签含 `Preview` 的 Release；正式版自动忽略所有带 Preview 标签以及 GitHub 预发布的 Release，不会下载 Preview 包。手机端与电脑端共用这套逻辑。
 

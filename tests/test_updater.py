@@ -106,15 +106,15 @@ def test_release_api() -> None:
         ],
     }
     preview_payload = {
-        "tag_name": "Preview-v1.0.2651.4",
-        "name": "Physics Calculation Preview1.0.2651.4",
+        "tag_name": "Preview-v1.0.2612201418",
+        "name": "Physics Calculation Preview 1.0.2612201418",
         "body": "- Preview 改动（提交人：李四）",
-        "html_url": "https://github.com/o/r/releases/tag/Preview-v1.0.2651.4",
-        "published_at": "2026-12-20T01:00:00Z",
+        "html_url": "https://github.com/o/r/releases/tag/Preview-v1.0.2612201418",
+        "published_at": "2026-12-20T06:18:00Z",
         "prerelease": True,
         "assets": [
             {
-                "name": "Physics Calculation Preview Preview1.0.2651.4 setup.exe",
+                "name": "Physics Calculation Preview 1.0.2612201418 setup.exe",
                 "browser_download_url": "https://example.com/preview-setup.exe",
                 "size": 456,
             }
@@ -135,8 +135,8 @@ def test_release_api() -> None:
     check("提交人：张三" in latest.notes, "读取更新说明")
     check(latest.assets[0].size == 123, "读取资源大小")
     preview = fetch_latest_release("o/r", preview=True, opener=opener)
-    check(preview.version == "Preview1.0.2651.4", "Preview 版读取 Preview 标签的版本")
-    check(preview.tag == "Preview-v1.0.2651.4", "保留 Preview 标签")
+    check(preview.version == "Preview 1.0.2612201418", "Preview 版读取 Preview 标签的版本")
+    check(preview.tag == "Preview-v1.0.2612201418", "保留 Preview 标签")
     check("李四" in preview.notes, "Preview 读取自己的更新说明")
 
     update, current = check_latest_release("1.0.2651.2", repo="o/r", platform="windows", opener=opener)
@@ -146,9 +146,9 @@ def test_release_api() -> None:
     update, _ = check_latest_release("1.0.2651.3", repo="o/r", platform="windows", opener=opener)
     check(update is None, "正式版已是最新时不提示")
 
-    update, _ = check_latest_release("Preview1.0.2651.3", repo="o/r", platform="windows", opener=opener)
-    check(update is not None and update.version == "Preview1.0.2651.4", "带 Preview 的版本只检查 Preview 标签")
-    update, _ = check_latest_release("Preview1.0.2651.4", repo="o/r", platform="windows", opener=opener)
+    update, _ = check_latest_release("Preview 1.0.2612201417", repo="o/r", platform="windows", opener=opener)
+    check(update is not None and update.version == "Preview 1.0.2612201418", "带 Preview 的版本只检查 Preview 标签")
+    update, _ = check_latest_release("Preview 1.0.2612201418", repo="o/r", platform="windows", opener=opener)
     check(update is None, "Preview 已是最新时不提示")
 
     def only_windows(request, timeout=0):
@@ -198,23 +198,28 @@ def test_next_version() -> None:
         "不同周重新从 1 计数",
     )
     check(
-        next_version.next_version(
-            "1.0.2651.4",
-            today=dt.date(2026, 12, 20),
-            existing=["v1.0.2651.3", "Preview-v1.0.2651.4"],
-            preview=True,
+        next_version.preview_version(
+            "1.0.2651.3", now=dt.datetime(2026, 12, 20, 14, 18)
         )
-        == "Preview1.0.2651.5",
-        "Preview 版本号加前缀，且与正式版共用递增序号",
+        == "Preview 1.0.2612201418",
+        "Preview 版本号直接使用年月日时分",
+    )
+    check(
+        next_version.preview_version(
+            "1.0.2651.3",
+            now=dt.datetime(2026, 12, 20, 6, 18, tzinfo=dt.timezone.utc),
+        )
+        == "Preview 1.0.2612201418",
+        "Preview 时间统一换算为北京时间",
     )
     check(
         next_version.next_version(
-            "Preview1.0.2651.4",
+            "Preview 1.0.2612201418",
             today=dt.date(2026, 12, 20),
-            existing=["v1.0.2651.3", "Preview-v1.0.2651.4"],
+            existing=["v1.0.2651.3"],
         )
-        == "1.0.2651.5",
-        "Preview 之后发正式版继续顺延序号",
+        == "1.0.2651.4",
+        "正式版不写回时仍正常顺延，并忽略 Preview 版本",
     )
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / "__init__.py"
@@ -222,8 +227,8 @@ def test_next_version() -> None:
         next_version.write_version("1.0.2651.1", target)
         check(next_version.read_version(target) == "1.0.2651.1", "写回 __version__")
         check('GITHUB_URL = "x"' in target.read_text(encoding="utf-8"), "不改动其他内容")
-        next_version.write_version("Preview1.0.2651.5", target)
-        check(next_version.read_version(target) == "Preview1.0.2651.5", "可写入 Preview 版本号")
+        next_version.write_version("Preview 1.0.2612201418", target)
+        check(next_version.read_version(target) == "Preview 1.0.2612201418", "可写入 Preview 版本号")
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):
