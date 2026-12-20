@@ -1,0 +1,250 @@
+"""在线更新模块测试：``python -m tests.test_updater``
+
+覆盖版本比较、Release 解析与资源选择、镜像源生成、版本号规则，以及
+本地 HTTP Range 服务器上的多线程分片下载。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import http.server
+import io
+import json
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT / "src"))
+    sys.path.insert(0, str(ROOT))
+
+from physics_calc.core import updater  # noqa: E402
+from physics_calc.core.updater import (  # noqa: E402
+    ReleaseAsset,
+    ReleaseInfo,
+    UpdateError,
+    candidate_urls,
+    check_latest_release,
+    download_file,
+    fetch_latest_release,
+    is_newer,
+    parse_version,
+)
+from tools import next_version  # noqa: E402
+
+CHECKS = 0
+
+
+def check(condition: bool, message: str) -> None:
+    global CHECKS
+    CHECKS += 1
+    if not condition:
+        raise AssertionError(message)
+
+
+class _FakeResponse(io.BytesIO):
+    def __init__(self, payload: bytes, status: int = 200, headers: dict | None = None) -> None:
+        super().__init__(payload)
+        self.status = status
+        self.headers = headers or {}
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def test_versions() -> None:
+    check(parse_version("v1.0.2651.1") == (1, 0, 2651, 1), "解析 v 前缀版本号")
+    check(is_newer("1.0.2651.1", "1.0.0"), "新规则版本比旧版新")
+    check(not is_newer("1.0.0", "1.0.0"), "相同版本不算新")
+    check(is_newer("1.0.2651.2", "1.0.2651.1"), "同周序号递增")
+    check(is_newer("1.1.0", "1.0.9999.9"), "次版本优先")
+    check(not is_newer("1.0.2651.1", "1.0.2651.2"), "旧版本不提示更新")
+    check(not is_newer("乱写", "1.0.0"), "非法版本号不崩溃")
+
+
+def test_assets() -> None:
+    assets = (
+        ReleaseAsset("Physics Calculation 1.0.2651.1 setup.exe", "https://example/setup.exe", 100),
+        ReleaseAsset("PhysicsCalculation-1.0.2651.1-arm64-v8a.apk", "https://example/a.apk", 200),
+        ReleaseAsset("PhysicsCalculation-1.0.2651.1-x86_64.apk", "https://example/b.apk", 150),
+    )
+    info = ReleaseInfo("1.0.2651.1", "v1.0.2651.1", "", "", "", "", assets)
+    check(info.asset_for("windows") == assets[0], "Windows 选 setup.exe")
+    check(info.asset_for("android") == assets[1], "Android 优先 arm64 APK")
+    check(info.asset_for("linux") is None, "其他平台不选包")
+    only_x86 = ReleaseInfo("1", "v1", "", "", "", "", (assets[2],))
+    check(only_x86.asset_for("android") == assets[2], "没有 arm64 时退回任意 APK")
+
+
+def test_urls() -> None:
+    url = "https://github.com/o/r/releases/download/v1/a.apk"
+    urls = candidate_urls(url, mirrors=("https://mirror.example/",))
+    check(urls[0] == url, "官方地址排第一")
+    check(urls[1] == "https://mirror.example/" + url, "镜像地址拼接")
+    check(len(candidate_urls(url)) > 1, "默认带镜像源")
+
+
+def test_release_api() -> None:
+    global CHECKS
+    payload = {
+        "tag_name": "v1.0.2651.1",
+        "name": "Physics Calculation 1.0.2651.1",
+        "body": "- 修复问题（提交人：张三）",
+        "html_url": "https://github.com/o/r/releases/tag/v1.0.2651.1",
+        "published_at": "2026-12-20T00:00:00Z",
+        "assets": [
+            {
+                "name": "Physics Calculation 1.0.2651.1 setup.exe",
+                "browser_download_url": "https://example.com/setup.exe",
+                "size": 123,
+            }
+        ],
+    }
+
+    def opener(request, timeout=0):
+        check("api.github.com" in request.full_url, "请求 GitHub API")
+        return _FakeResponse(json.dumps(payload).encode("utf-8"))
+
+    latest = fetch_latest_release("o/r", opener=opener)
+    check(latest.version == "1.0.2651.1", "读取 tag 作为版本")
+    check("提交人：张三" in latest.notes, "读取更新说明")
+    check(latest.assets[0].size == 123, "读取资源大小")
+
+    update, current = check_latest_release("1.0.0", repo="o/r", platform="windows", opener=opener)
+    check(update is not None and update.version == "1.0.2651.1", "旧版本发现更新")
+    check(current.version == "1.0.2651.1", "同时返回最新 Release")
+    update, _ = check_latest_release("1.0.2651.1", repo="o/r", platform="windows", opener=opener)
+    check(update is None, "已是最新时不提示")
+
+    def broken(request, timeout=0):
+        raise OSError("offline")
+
+    try:
+        fetch_latest_release("o/r", opener=broken)
+        raise AssertionError("网络失败应抛 UpdateError")
+    except UpdateError:
+        CHECKS += 1
+
+
+def test_next_version() -> None:
+    # 2026-12-20 属于 ISO 2026 年第 51 周
+    check(
+        next_version.next_version("1.0.0", today=dt.date(2026, 12, 20)) == "1.0.2651.1",
+        "主.次取自源码，第三段是年份+周数，第四段从 1 开始",
+    )
+    check(
+        next_version.next_version("2.3.7", today=dt.date(2027, 1, 4)) == "2.3.2701.1",
+        "跨年第一周从 1 开始",
+    )
+    check(
+        next_version.next_version(
+            "1.0.2651.1",
+            today=dt.date(2026, 12, 20),
+            existing=["v1.0.2651.1", "v1.0.2651.2", "v1.0.2650.9"],
+        )
+        == "1.0.2651.3",
+        "同周已有版本时序号递增",
+    )
+    check(
+        next_version.next_version(
+            "1.0.0", today=dt.date(2026, 12, 20), existing=["v1.0.2625.4"]
+        )
+        == "1.0.2651.1",
+        "不同周重新从 1 计数",
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / "__init__.py"
+        target.write_text('"""x"""\n\n__version__ = "1.0.0"\nGITHUB_URL = "x"\n', encoding="utf-8")
+        next_version.write_version("1.0.2651.1", target)
+        check(next_version.read_version(target) == "1.0.2651.1", "写回 __version__")
+        check('GITHUB_URL = "x"' in target.read_text(encoding="utf-8"), "不改动其他内容")
+
+
+class _RangeHandler(http.server.BaseHTTPRequestHandler):
+    payload = b""
+    fail_first = False
+
+    def log_message(self, *args) -> None:  # noqa: D401
+        pass
+
+    def do_GET(self) -> None:  # noqa: N802
+        data = self.payload
+        header = self.headers.get("Range")
+        if header and header.startswith("bytes="):
+            try:
+                start_s, end_s = header[6:].split("-", 1)
+                start = int(start_s)
+                end = int(end_s) if end_s else len(data) - 1
+            except ValueError:
+                self.send_error(400)
+                return
+            end = min(end, len(data) - 1)
+            if start > end:
+                self.send_error(416)
+                return
+            chunk = data[start : end + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.end_headers()
+            self.wfile.write(chunk)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_multithread_download() -> None:
+    payload = bytes(range(256)) * 3000  # 约 768 KB，会拆成多个分片
+    handler = type("Handler", (_RangeHandler,), {"payload": payload})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{port}/app.apk"
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "app.apk"
+            progress: list[tuple[int, int]] = []
+            # 用同一个本地服务器充当「官方 + 镜像」两个源，mirrors=[] 避免尝试外网镜像
+            result = download_file(
+                [url, url + "?mirror=1"],
+                dest,
+                progress=lambda done, total: progress.append((done, total)),
+                threads=4,
+                mirrors=(),
+                probe_timeout=3,
+            )
+            check(result == dest, "返回最终路径")
+            check(dest.read_bytes() == payload, "多线程分片拼接后的内容与源文件一致")
+            check(not dest.with_name(dest.name + ".part").exists(), "临时分片文件已清理")
+            check(progress and progress[-1] == (len(payload), len(payload)), "进度最终到达 100%")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def main() -> int:
+    for function in (
+        test_versions,
+        test_assets,
+        test_urls,
+        test_release_api,
+        test_next_version,
+        test_multithread_download,
+    ):
+        function()
+        print(f"  ok  {function.__name__}")
+    print(f"全部 {CHECKS} 项断言通过")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

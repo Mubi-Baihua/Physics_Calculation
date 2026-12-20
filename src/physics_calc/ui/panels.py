@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QPlainTextEdit,
+    QProgressBar,
     QRadioButton,
     QStackedWidget,
     QStyle,
@@ -1863,6 +1864,8 @@ class SettingsPage(QWidget):
     #: 桌面端外部 JSON 导入（参数是 JSON 的 key）
     importRequested = Signal(str)
     editRequested = Signal(str)
+    #: 点击了「检查更新」
+    checkUpdateRequested = Signal()
 
     def __init__(
         self,
@@ -1919,6 +1922,24 @@ class SettingsPage(QWidget):
         self.update_hint.setWordWrap(True)
         self.update_hint.hide()
         layout.addWidget(self.update_hint)
+
+        # 下载进度只在设置页显示，下载期间主界面照常可用
+        self.progress_box = QWidget()
+        progress_layout = QVBoxLayout(self.progress_box)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_layout.setSpacing(4)
+        self.update_progress = QProgressBar()
+        self.update_progress.setRange(0, 100)
+        self.update_progress.setValue(0)
+        self.update_progress.setTextVisible(True)
+        self.update_progress.setFormat("%p%")
+        progress_layout.addWidget(self.update_progress)
+        self.update_progress_text = QLabel("")
+        self.update_progress_text.setObjectName("Section")
+        self.update_progress_text.setWordWrap(True)
+        progress_layout.addWidget(self.update_progress_text)
+        self.progress_box.hide()
+        layout.addWidget(self.progress_box)
         layout.addWidget(self._divider())
 
         # -- 数据目录 -----------------------------------------------------
@@ -2043,11 +2064,33 @@ class SettingsPage(QWidget):
     def _remember_auto_update(self, checked: bool) -> None:
         self._settings().setValue("settings/auto_update", bool(checked))
 
+    def show_update_hint(self, text: str) -> None:
+        """显示更新状态提示；空字符串隐藏。"""
+        self.update_hint.setText(text)
+        self.update_hint.setVisible(bool(text))
+
+    def set_update_progress(self, done: int, total: int, *, active: bool) -> None:
+        """设置页里的下载进度条：只在下载中/刚下载完时显示。"""
+        if not active and not total:
+            self.progress_box.hide()
+            return
+        self.progress_box.show()
+        if total > 0:
+            percent = max(0, min(100, int(done * 100 / total)))
+            self.update_progress.setRange(0, 100)
+            self.update_progress.setValue(percent)
+            self.update_progress.setFormat(f"{percent}%")
+            self.update_progress_text.setText(
+                f"已下载 {done / 1048576:.1f} MB / {total / 1048576:.1f} MB"
+            )
+        else:
+            # 还在探测下载源 / 未知总大小：忙碌态
+            self.update_progress.setRange(0, 0)
+            self.update_progress.setFormat("")
+            self.update_progress_text.setText("正在连接下载源…")
+
     def _check_update(self) -> None:
-        # 还没有更新服务，这里只做一次诚实的本地确认，不假装联网
-        self.update_hint.setText(f"当前版本 {self._version} 已是最新（本版本未接入在线更新）。")
-        self.update_hint.show()
-        QTimer.singleShot(4000, self.update_hint.hide)
+        self.checkUpdateRequested.emit()
 
 
 class JsonEditorPage(QWidget):

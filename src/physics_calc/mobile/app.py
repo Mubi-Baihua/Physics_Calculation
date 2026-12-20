@@ -18,16 +18,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import flet as ft
 
 from .. import CREDITS, FEEDBACK_EMAIL, GITHUB_URL, PROJECT_URL, __version__
-from ..core import storage
+from ..core import storage, updater
 from ..core.command import Outcome, ResultRow
 from ..core.library import Formula, get_library
 from ..core.numbers import format_decimal
+from ..core.updater import ReleaseInfo, UpdateError
 from .controller import MobileController, SubmitResult, result_text
 from .history import HistoryEntry
 
@@ -217,6 +220,17 @@ class MobileApp:
 
         # 设置页
         self._update_hint: ft.Text | None = None
+        self._update_progress_bar: ft.ProgressBar | None = None
+        self._update_progress_text: ft.Text | None = None
+        self._update_progress_box: ft.Control | None = None
+        self._update_busy = False
+        self._pending_update: ReleaseInfo | None = None
+        self._downloaded_update: str | None = None
+        self._update_message = ""
+        self._dl_done = 0
+        self._dl_total = 0
+        self._dl_version = ""
+        self._share: ft.Share | None = None
 
         self._compact = False
         self._build_controls()
@@ -264,6 +278,8 @@ class MobileApp:
         page.on_view_pop = self._on_view_pop
         page.on_media_change = self._on_media_change
         self._on_route_change(None)
+        if bool(self.controller.setting("auto_update", True)):
+            page.run_task(self._auto_check_update_task)
 
     # ==================================================================
     # 通用小工具
@@ -2333,10 +2349,28 @@ class MobileApp:
 
     def _build_settings_view(self) -> ft.View:
         self._update_hint = ft.Text(
-            "",
+            self._update_message,
             size=12,
             color=ft.Colors.ON_SURFACE_VARIANT,
+            visible=bool(self._update_message),
+        )
+        self._update_progress_bar = ft.ProgressBar(
+            value=0,
+            bar_height=6,
+            border_radius=3,
+            color=ft.Colors.PRIMARY,
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+        )
+        self._update_progress_text = ft.Text(
+            "", size=12, color=ft.Colors.ON_SURFACE_VARIANT
+        )
+        self._update_progress_box = ft.Container(
             visible=False,
+            content=ft.Column(
+                spacing=4,
+                tight=True,
+                controls=[self._update_progress_bar, self._update_progress_text],
+            ),
         )
         auto_switch = ft.Switch(
             label="自动更新",
@@ -2345,12 +2379,7 @@ class MobileApp:
         )
 
         def check_update(_event) -> None:
-            if self._update_hint is None:
-                return
-            self._update_hint.value = f"当前版本 {__version__}，未配置在线更新。"
-            self._update_hint.visible = True
-            self.page.update()
-            self.page.run_task(self._hide_update_hint_later)
+            self.page.run_task(self._check_update_task, True)
 
         content_controls: list[ft.Control] = []
         for name, value in (
@@ -2390,6 +2419,7 @@ class MobileApp:
                 ),
                 auto_switch,
                 self._update_hint,
+                self._update_progress_box,
                 self._divider(),
                 self._section_title("数据目录"),
                 ft.Text(
@@ -2449,8 +2479,7 @@ class MobileApp:
         if CREDITS:
             content_controls.extend([self._divider(), self._info_text("Code by", CREDITS)])
         content_controls.append(ft.Container(height=16))
-
-        return ft.View(
+        view = ft.View(
             route="/settings",
             padding=0,
             spacing=0,
@@ -2483,19 +2512,295 @@ class MobileApp:
                 )
             ],
         )
+        # 后台下载期间进入设置页时直接恢复进度显示
+        self._sync_update_progress(update_page=False)
+        return view
 
     def _on_auto_update_change(self, event) -> None:
         self.controller.set_setting("auto_update", bool(event.control.value))
 
-    async def _hide_update_hint_later(self) -> None:
-        await asyncio.sleep(4)
-        if self._update_hint is None:
-            return
+    # ==================================================================
+    # 在线更新
+    # ==================================================================
+    async def _auto_check_update_task(self) -> None:
+        await asyncio.sleep(1.5)
+        await self._check_update_task(False)
+
+    def _set_update_message(self, text: str) -> None:
+        self._update_message = text
+        if self._update_hint is not None:
+            self._update_hint.value = text
+            self._update_hint.visible = bool(text)
         try:
-            self._update_hint.visible = False
             self.page.update()
         except Exception:  # noqa: BLE001
             pass
+
+    def _sync_update_progress(self, *, update_page: bool = True) -> None:
+        """把下载进度同步到设置页的进度条（仅设置页可见）。"""
+        if self._update_progress_box is None:
+            return
+        active = self._update_busy or self._downloaded_update is not None
+        self._update_progress_box.visible = active
+        if not active:
+            if update_page:
+                self.page.update()
+            return
+        bar = self._update_progress_bar
+        text = self._update_progress_text
+        if bar is None or text is None:
+            return
+        if self._dl_total > 0:
+            percent = max(0, min(100, int(self._dl_done * 100 / self._dl_total)))
+            bar.value = percent / 100
+            text.value = (
+                f"已下载 {self._dl_done / 1048576:.1f} MB / "
+                f"{self._dl_total / 1048576:.1f} MB（{percent}%）"
+            )
+        elif self._update_busy:
+            bar.value = None  # 还在探测下载源：不确定进度动画
+            text.value = "正在连接下载源…"
+        else:
+            bar.value = 1.0
+            text.value = "下载完成"
+        if update_page:
+            self.page.update()
+
+    def _show_update_available_dialog(self, update: ReleaseInfo) -> None:
+        notes = update.notes.strip() or (
+            "下载会在后台进行，可在设置页查看进度，期间可以继续计算。"
+        )
+
+        def start_download(_event) -> None:
+            self.page.pop_dialog()
+            self.page.run_task(self._download_update_task, update)
+
+        def later(_event) -> None:
+            self.page.pop_dialog()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(f"发现新版本 {update.version}", size=17),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                controls=[
+                    ft.Text(
+                        f"当前版本 {__version__}，是否现在下载更新？", size=14
+                    ),
+                    ft.Container(
+                        height=200,
+                        content=ft.Column(
+                            scroll=ft.ScrollMode.AUTO,
+                            controls=[
+                                ft.Text(notes, size=13, selectable=True)
+                            ],
+                        ),
+                    ),
+                ],
+            ),
+            actions=[
+                ft.TextButton(content="稍后", on_click=later),
+                ft.FilledButton(content="下载更新", on_click=start_download),
+            ],
+        )
+        self.page.show_dialog(dialog)
+
+    async def _check_update_task(self, manual: bool) -> None:
+        if self._update_busy:
+            return
+        if manual:
+            self._set_update_message("正在检查更新…")
+        try:
+            update, _latest = await asyncio.to_thread(
+                updater.check_latest_release, __version__
+            )
+        except UpdateError as exc:
+            if manual:
+                self._set_update_message(str(exc))
+            return
+        except Exception as exc:  # noqa: BLE001
+            if manual:
+                self._set_update_message(f"检查更新失败：{exc}")
+            return
+        if update is None:
+            if manual:
+                self._set_update_message(f"当前版本 {__version__} 已是最新版本。")
+            return
+        self._pending_update = update
+        self._set_update_message(f"发现新版本 {update.version}")
+        self._show_update_available_dialog(update)
+
+    def _update_dest_dir(self) -> Path:
+        for key in ("FLET_APP_STORAGE_CACHE", "FLET_APP_STORAGE_DATA"):
+            value = os.environ.get(key)
+            if value:
+                return Path(value) / "updates"
+        return Path(tempfile.gettempdir()) / "PhysicsCalculation" / "updates"
+
+    def _platform_for_asset(self) -> str:
+        try:
+            if self.page.platform == ft.PagePlatform.ANDROID:
+                return "android"
+        except Exception:  # noqa: BLE001
+            pass
+        return updater.current_platform()
+
+    async def _download_update_task(self, update: ReleaseInfo) -> None:
+        if self._update_busy:
+            return
+        asset = update.asset_for(self._platform_for_asset())
+        if asset is None:
+            self._set_update_message("当前平台没有可用的安装包。")
+            return
+        self._update_busy = True
+        self._downloaded_update = None
+        self._dl_done = 0
+        self._dl_total = asset.size or 0
+        self._dl_version = update.version
+        self._set_update_message(f"正在下载新版本 {update.version}…")
+        self._sync_update_progress()
+        dest = self._update_dest_dir() / asset.name
+
+        state = {"done": 0, "total": asset.size or 0}
+        result: dict[str, object] = {}
+
+        def on_progress(done: int, total: int) -> None:
+            state["done"] = done
+            state["total"] = total
+
+        def work() -> None:
+            try:
+                result["path"] = updater.download_file(
+                    asset.url,
+                    dest,
+                    progress=on_progress,
+                    threads=8,
+                )
+            except UpdateError as exc:
+                result["error"] = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                result["error"] = f"下载失败：{exc}"
+
+        thread = threading.Thread(target=work, name="mobile-update-dl", daemon=True)
+        thread.start()
+        while thread.is_alive():
+            self._dl_done = int(state["done"])
+            self._dl_total = int(state["total"] or self._dl_total)
+            if self._dl_total > 0:
+                self._update_message = (
+                    f"正在下载新版本 {update.version}"
+                    f"（{self._dl_done * 100 // self._dl_total}%）…"
+                )
+                if self._update_hint is not None:
+                    self._update_hint.value = self._update_message
+                    self._update_hint.visible = True
+            self._sync_update_progress()
+            await asyncio.sleep(0.2)
+        thread.join()
+
+        self._update_busy = False
+        error = result.get("error")
+        if error or not result.get("path"):
+            self._set_update_message(str(error or "下载失败"))
+            self._sync_update_progress()
+            self._snack(str(error or "下载失败"))
+            return
+        self._downloaded_update = str(result["path"])
+        self._dl_done = self._dl_total or self._dl_done
+        self._set_update_message(f"新版本 {update.version} 已下载完成。")
+        self._sync_update_progress()
+        self._show_install_dialog(update)
+
+    def _show_install_dialog(self, update: ReleaseInfo) -> None:
+        def install(_event) -> None:
+            self.page.pop_dialog()
+            self.page.run_task(self._install_downloaded_task)
+
+        def later(_event) -> None:
+            self.page.pop_dialog()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("下载完成", size=17),
+            content=ft.Text(
+                f"新版本 {update.version} 已下载完成，是否现在安装？", size=14
+            ),
+            actions=[
+                ft.TextButton(content="稍后", on_click=later),
+                ft.FilledButton(content="立即安装", on_click=install),
+            ],
+        )
+        self.page.show_dialog(dialog)
+
+    async def _install_downloaded_task(self) -> None:
+        path = self._downloaded_update
+        if not path:
+            return
+        platform = self._platform_for_asset()
+        file_path = Path(path)
+        if platform == "android":
+            ok = await self._launch_apk_android(file_path)
+            if not ok:
+                # 无法直接拉起安装器时，用系统分享面板把安装包交给「软件包安装程序」
+                await self._share_apk(file_path)
+            return
+        if platform == "windows":
+            try:
+                os.startfile(str(file_path))  # type: ignore[attr-defined]
+                return
+            except OSError as exc:
+                self._snack(f"无法启动安装程序：{exc}")
+                return
+        try:
+            await self._launcher.launch_url(file_path.as_uri())
+        except Exception as exc:  # noqa: BLE001
+            self._snack(f"无法启动安装程序：{exc}")
+
+    async def _launch_apk_android(self, path: Path) -> bool:
+        """尝试直接拉起 Android 安装器；失败返回 False 走分享兜底。"""
+        try:
+            from jnius import autoclass  # type: ignore[import-not-found]
+
+            Intent = autoclass("android.content.Intent")
+            FileProvider = autoclass("androidx.core.content.FileProvider")
+            File = autoclass("java.io.File")
+            ActivityThread = autoclass("android.app.ActivityThread")
+            context = ActivityThread.currentActivityThread().getApplication()
+            if context is None:
+                return False
+            apk = File(str(path))
+            uri = FileProvider.getUriForFile(
+                context, context.getPackageName() + ".fileprovider", apk
+            )
+            intent = Intent(Intent.ACTION_VIEW)
+            intent.setDataAndType(uri, "application/vnd.android.package-archive")
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            return True
+        except Exception:  # noqa: BLE001
+            pass
+        # 再试系统 URL 启动器（部分 Android 版本 / Flet 版本可直接处理 file://）
+        try:
+            await self._launcher.launch_url(
+                path.as_uri(), mode=ft.LaunchMode.EXTERNAL_APPLICATION
+            )
+        except Exception:  # noqa: BLE001
+            return False
+        return True
+
+    async def _share_apk(self, path: Path) -> None:
+        try:
+            if self._share is None:
+                self._share = ft.Share()
+                self.page.services.append(self._share)
+            await self._share.share_files(
+                [ft.ShareFile(path=str(path))],
+                title="安装 Physics Calculation",
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._snack(f"请手动打开安装包：{path}（{exc}）")
 
     def _on_reload_data(self, _event) -> None:
         ok, message = self.controller.reload_data()

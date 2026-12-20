@@ -38,11 +38,34 @@ on:
         description: 'Windows 打包所用 Python 版本'
         required: false
         default: '3.13'
-
-# 同一分支只跑一份，避免两个打包同时抢缓存；不取消进行中的那一份
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: false
+  # 也可以被 Release 工作流复用：打包完成后由它把产物挂到 Release 上
+  workflow_call:
+    inputs:
+      target:
+        description: '打包目标'
+        required: false
+        type: string
+        default: 'both'
+      pyside_version:
+        description: 'PySide6 版本（Windows 桌面端）'
+        required: false
+        type: string
+        default: '6.12.1'
+      flet_version:
+        description: 'Flet CLI 版本（Android 手机端）'
+        required: false
+        type: string
+        default: '1.1.4'
+      python_version:
+        description: 'Windows 打包所用 Python 版本'
+        required: false
+        type: string
+        default: '3.13'
+      ref:
+        description: '要打包的 commit / tag（空则用当前触发提交）'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -72,6 +95,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          ref: ${{ inputs.ref }}
 
       - name: 安装 Python ${{ inputs.python_version }}
         uses: actions/setup-python@v5
@@ -107,6 +131,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "核心测试未通过（退出码 $LASTEXITCODE）" }
           python -m tests.test_mobile
           if ($LASTEXITCODE -ne 0) { throw "手机端业务测试未通过（退出码 $LASTEXITCODE）" }
+          python -m tests.test_updater
+          if ($LASTEXITCODE -ne 0) { throw "更新模块测试未通过（退出码 $LASTEXITCODE）" }
 
       # 产物目录固定为 main.dist：Nuitka 默认按主模块文件名命名（__main__.dist），
       # 后续校验与 Inno Setup 的 Source 都是按 main.dist 取的。
@@ -233,6 +259,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          ref: ${{ inputs.ref }}
 
       - name: 安装 Python ${{ env.ANDROID_CLI_PYTHON }}
         uses: actions/setup-python@v5

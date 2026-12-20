@@ -1,0 +1,528 @@
+"""在线更新：检查 GitHub Release、多镜像源 + 多线程分片下载。
+
+只依赖标准库，电脑端（PySide6）与手机端（Flet）共用：
+
+* :func:`check_latest_release` 读取仓库最新 Release（版本、更新说明、安装包）；
+* :func:`is_newer` 比较版本号（``1.0.2651.1`` 按数字分段比较）；
+* :func:`download_file` 同时尝试 GitHub 官方与多个镜像源，按 Range 分片
+  多线程并发下载，单源失败自动切换，适合手机端提速。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable
+
+from .. import GITHUB_URL
+
+USER_AGENT = "PhysicsCalculation-Updater"
+API_TIMEOUT = 12.0
+PROBE_TIMEOUT = 8.0
+READ_TIMEOUT = 20.0
+CHUNK_MIN = 256 * 1024
+
+#: GitHub 下载加速镜像（前缀 + 原始 GitHub URL）。官方地址始终排在最前，
+#: 镜像只是额外尝试；探测失败或被限流的会自动跳过。
+MIRROR_PREFIXES: tuple[str, ...] = (
+    "https://ghproxy.net/",
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://github.moeyy.xyz/",
+)
+
+ProgressCallback = Callable[[int, int], None]
+
+
+class UpdateError(Exception):
+    """检查更新或下载失败（消息可直接展示给用户）。"""
+
+
+@dataclass(frozen=True)
+class ReleaseAsset:
+    name: str
+    url: str
+    size: int = 0
+
+
+@dataclass(frozen=True)
+class ReleaseInfo:
+    version: str
+    tag: str
+    name: str
+    notes: str
+    html_url: str
+    published_at: str
+    assets: tuple[ReleaseAsset, ...] = ()
+
+    def asset_for(self, platform: str | None = None) -> ReleaseAsset | None:
+        """按当前平台挑安装包：Windows 找 setup.exe，Android 找 arm64 APK。"""
+        platform = platform or current_platform()
+        assets = list(self.assets)
+        if not assets:
+            return None
+        if platform == "android":
+            apks = [a for a in assets if a.name.lower().endswith(".apk")]
+            arm64 = [a for a in apks if "arm64" in a.name.lower()]
+            return (arm64 or apks or [None])[0]
+        if platform == "windows":
+            exes = [a for a in assets if a.name.lower().endswith(".exe")]
+            setups = [a for a in exes if "setup" in a.name.lower()]
+            return (setups or exes or [None])[0]
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 版本号
+# ---------------------------------------------------------------------------
+def parse_version(text: str) -> tuple[int, ...]:
+    """把 ``v1.0.2651.1`` / ``1.0.2651.1`` 拆成整数元组；解析失败抛 ValueError。"""
+    raw = (text or "").strip().lstrip("vV")
+    parts = re.findall(r"\d+", raw)
+    if not parts:
+        raise ValueError(f"无法解析版本号：{text!r}")
+    return tuple(int(p) for p in parts)
+
+
+def is_newer(remote: str, current: str) -> bool:
+    """远端版本是否比当前版本新（按分段数字比较，缺的段按 0 补）。"""
+    try:
+        a = parse_version(remote)
+        b = parse_version(current)
+    except ValueError:
+        return False
+    length = max(len(a), len(b))
+    a = a + (0,) * (length - len(a))
+    b = b + (0,) * (length - len(b))
+    return a > b
+
+
+def current_platform() -> str:
+    if sys.platform.startswith("android"):
+        return "android"
+    if sys.platform.startswith("win"):
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def repo_slug(url: str = GITHUB_URL) -> str:
+    """从 GitHub 网址取出 ``owner/repo``。"""
+    path = urllib.parse.urlparse(url).path.strip("/")
+    parts = [p for p in path.split("/") if p]
+    if len(parts) < 2:
+        raise UpdateError(f"无法从 {url!r} 解析仓库地址")
+    return f"{parts[0]}/{parts[1]}"
+
+
+# ---------------------------------------------------------------------------
+# 检查 Release
+# ---------------------------------------------------------------------------
+def fetch_latest_release(
+    repo: str | None = None,
+    *,
+    timeout: float = API_TIMEOUT,
+    opener: Callable[..., object] | None = None,
+) -> ReleaseInfo:
+    """请求 GitHub API 获取最新正式 Release。"""
+    slug = repo or repo_slug()
+    api = f"https://api.github.com/repos/{slug}/releases/latest"
+    request = urllib.request.Request(
+        api,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise UpdateError("仓库还没有发布任何 Release") from exc
+        raise UpdateError(f"检查更新失败：服务器返回 {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise UpdateError(f"检查更新失败：无法连接更新服务器（{exc}）") from exc
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise UpdateError("检查更新失败：服务器返回了无法解析的内容") from exc
+
+    if not isinstance(payload, dict) or payload.get("draft"):
+        raise UpdateError("没有可用的 Release")
+    tag = str(payload.get("tag_name") or "").strip()
+    version = tag.lstrip("vV") or str(payload.get("name") or "").strip()
+    if not version:
+        raise UpdateError("Release 缺少版本号")
+    assets = []
+    for item in payload.get("assets") or ():
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        url = str(item.get("browser_download_url") or "").strip()
+        if name and url:
+            assets.append(
+                ReleaseAsset(
+                    name=name,
+                    url=url,
+                    size=int(item.get("size") or 0),
+                )
+            )
+    return ReleaseInfo(
+        version=version,
+        tag=tag or f"v{version}",
+        name=str(payload.get("name") or "").strip(),
+        notes=str(payload.get("body") or "").strip(),
+        html_url=str(payload.get("html_url") or "").strip(),
+        published_at=str(payload.get("published_at") or "").strip(),
+        assets=tuple(assets),
+    )
+
+
+def check_latest_release(
+    current: str,
+    *,
+    repo: str | None = None,
+    platform: str | None = None,
+    opener: Callable[..., object] | None = None,
+) -> tuple[ReleaseInfo | None, ReleaseInfo]:
+    """返回 ``(有更新时的 Release, 最新 Release)``；已是最新时第一项为 None。"""
+    latest = fetch_latest_release(repo, opener=opener)
+    if not is_newer(latest.version, current):
+        return None, latest
+    if latest.asset_for(platform) is None:
+        raise UpdateError(
+            f"发现新版本 {latest.version}，但没有适用于当前平台的安装包"
+        )
+    return latest, latest
+
+
+# ---------------------------------------------------------------------------
+# 下载：多镜像 + 多线程分片
+# ---------------------------------------------------------------------------
+def candidate_urls(url: str, mirrors: Iterable[str] | None = None) -> list[str]:
+    """官方地址在前，镜像地址在后（去重）。"""
+    result = [url]
+    prefixes = MIRROR_PREFIXES if mirrors is None else tuple(mirrors)
+    for prefix in prefixes:
+        mirror = f"{prefix.rstrip('/')}/{url}"
+        if mirror not in result:
+            result.append(mirror)
+    return result
+
+
+def _headers(extra: dict[str, str] | None = None) -> dict[str, str]:
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept-Encoding": "identity",
+        "Accept": "*/*",
+    }
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+@dataclass
+class _Source:
+    url: str
+    size: int
+    ranges: bool
+
+
+def _parse_content_range(value: str | None) -> tuple[int, int, int] | None:
+    """解析 ``bytes 0-0/12345`` → (total, start, end)。"""
+    if not value:
+        return None
+    match = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", value.strip())
+    if not match:
+        return None
+    start, end, total = match.groups()
+    if total == "*":
+        return None
+    return int(total), int(start), int(end)
+
+
+def _probe(url: str, timeout: float = PROBE_TIMEOUT) -> _Source:
+    """探测单源：支持 Range 与否、文件大小。"""
+    # 先发一个 1 字节的 Range GET：既能拿到总大小，也验证是否支持分片。
+    request = urllib.request.Request(
+        url, headers=_headers({"Range": "bytes=0-0"}), method="GET"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = getattr(response, "status", 200)
+            content_range = response.headers.get("Content-Range")
+            if status == 206:
+                parsed = _parse_content_range(content_range)
+                if parsed is not None:
+                    total, _start, _end = parsed
+                    response.read(1)
+                    return _Source(url=url, size=total, ranges=True)
+            elif status == 200:
+                length = int(response.headers.get("Content-Length") or 0)
+                # 整文件返回：仅记录大小，不能分片（立刻关闭，不读完响应体）
+                return _Source(url=url, size=length, ranges=False)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        pass
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        pass
+    # 部分镜像不支持 Range 或用 HEAD 更便宜，再试一次 HEAD 拿大小
+    try:
+        request = urllib.request.Request(url, headers=_headers(), method="HEAD")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            length = int(response.headers.get("Content-Length") or 0)
+            accept = (response.headers.get("Accept-Ranges") or "").lower()
+            return _Source(url=url, size=length, ranges=("bytes" in accept) and length > 0)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise UpdateError(str(exc)) from exc
+
+
+def _probe_all(urls: list[str], timeout: float) -> list[_Source]:
+    results: list[_Source] = []
+    with ThreadPoolExecutor(max_workers=min(len(urls), 6)) as pool:
+        futures = [pool.submit(_probe, u, timeout) for u in urls]
+        for index, future in enumerate(futures):
+            try:
+                results.append(future.result())
+            except UpdateError:
+                continue
+    # 保持官方优先顺序
+    order = {u: i for i, u in enumerate(urls)}
+    results.sort(key=lambda s: order.get(s.url, 999))
+    return results
+
+
+def _download_stream(
+    source: _Source,
+    tmp: Path,
+    progress: ProgressCallback | None,
+    cancel: threading.Event | None,
+) -> None:
+    """单线程整文件下载（源不支持 Range 时的回退）。"""
+    request = urllib.request.Request(source.url, headers=_headers())
+    done = 0
+    with urllib.request.urlopen(request, timeout=READ_TIMEOUT) as response, open(tmp, "wb") as fp:
+        total = int(response.headers.get("Content-Length") or source.size or 0)
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise UpdateError("已取消下载")
+            block = response.read(64 * 1024)
+            if not block:
+                break
+            fp.write(block)
+            done += len(block)
+            if progress is not None:
+                progress(done, total or done)
+    if source.size and done != source.size:
+        raise UpdateError(f"下载不完整：{done}/{source.size} 字节")
+
+
+def _download_range(
+    source: _Source,
+    start: int,
+    end: int,
+    path: Path,
+    cancel: threading.Event | None,
+) -> None:
+    """从指定源下载一个字节区间并写入临时文件对应位置。"""
+    request = urllib.request.Request(
+        source.url,
+        headers=_headers({"Range": f"bytes={start}-{end}"}),
+    )
+    expected = end - start + 1
+    with urllib.request.urlopen(request, timeout=READ_TIMEOUT) as response, open(path, "r+b") as fp:
+        status = getattr(response, "status", 200)
+        if status != 206:
+            raise UpdateError("源不支持分片下载")
+        fp.seek(start)
+        remaining = expected
+        while remaining > 0:
+            if cancel is not None and cancel.is_set():
+                raise UpdateError("已取消下载")
+            block = response.read(min(128 * 1024, remaining))
+            if not block:
+                break
+            fp.write(block)
+            remaining -= len(block)
+        if remaining != 0:
+            raise UpdateError(f"分片不完整：缺少 {remaining} 字节")
+
+
+def download_file(
+    urls: str | list[str] | tuple[str, ...],
+    dest: str | os.PathLike[str],
+    *,
+    progress: ProgressCallback | None = None,
+    threads: int = 8,
+    mirrors: Iterable[str] | None = None,
+    cancel: threading.Event | None = None,
+    probe_timeout: float = PROBE_TIMEOUT,
+) -> Path:
+    """多源多线程下载到 ``dest``，返回最终路径。
+
+    * ``urls`` 可以是单个原始 GitHub 地址，也可以是多地址里的任意一个；
+      会自动补上镜像前缀，并探测各源可用性与 Range 支持。
+    * 支持 Range 的源会被多个线程并行分片下载，各分片自动在可用源之间
+      轮换与重试；全部源都不支持 Range 时退回单线程。
+    * ``progress(done, total)`` 会在多个线程中被调用，UI 侧需自行转到主线程。
+    """
+    raw = [urls] if isinstance(urls, str) else list(urls)
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for url in raw:
+        for candidate in candidate_urls(url, mirrors):
+            if candidate not in seen:
+                seen.add(candidate)
+                candidates.append(candidate)
+    if not candidates:
+        raise UpdateError("没有可用的下载地址")
+
+    dest_path = Path(dest)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_path.with_name(dest_path.name + ".part")
+
+    if progress is not None:
+        progress(0, 0)
+
+    sources = _probe_all(candidates, probe_timeout)
+    if not sources:
+        raise UpdateError("所有下载源都无法连接，请检查网络后重试")
+
+    # 优先使用支持 Range 的源做分片；只有不支持 Range 的源时整文件下载。
+    range_sources = [s for s in sources if s.ranges and s.size > 0]
+    if not range_sources or threads <= 1:
+        errors: list[str] = []
+        for source in sources:
+            if cancel is not None and cancel.is_set():
+                raise UpdateError("已取消下载")
+            try:
+                _download_stream(source, tmp, progress, cancel)
+                os.replace(tmp, dest_path)
+                return dest_path
+            except UpdateError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc))
+                continue
+        _cleanup(tmp)
+        raise UpdateError("下载失败：" + (errors[0] if errors else "没有可用下载源"))
+
+    total = max(s.size for s in range_sources)
+    # 以最大且一致的大小为准；不同源大小不一致的源丢弃，避免拼坏文件
+    sources_ranges = [s for s in range_sources if s.size == total]
+    if not sources_ranges:
+        sources_ranges = range_sources
+        total = sources_ranges[0].size
+
+    with open(tmp, "wb") as fp:
+        fp.truncate(total)
+
+    # 分片：每片至少 256KB，片数略多于线程数便于负载均衡
+    max_threads = max(1, min(int(threads), 16))
+    piece_count = max_threads * 2
+    ideal = max(CHUNK_MIN, (total + piece_count - 1) // piece_count)
+    chunks: queue.Queue[tuple[int, int]] = queue.Queue()
+    offset = 0
+    while offset < total:
+        end = min(total - 1, offset + ideal - 1)
+        chunks.put((offset, end))
+        offset = end + 1
+    chunk_total = chunks.qsize()
+
+    lock = threading.Lock()
+    done_bytes = 0
+    failures: list[str] = []
+
+    def report(delta: int) -> None:
+        nonlocal done_bytes
+        with lock:
+            done_bytes += delta
+            snapshot = done_bytes
+        if progress is not None:
+            progress(min(snapshot, total), total)
+
+    def worker(worker_index: int) -> None:
+        nonlocal done_bytes
+        while True:
+            if cancel is not None and cancel.is_set():
+                return
+            if failures:
+                return
+            try:
+                start, end = chunks.get_nowait()
+            except queue.Empty:
+                return
+            expected = end - start + 1
+            # 每个分片从不同源开始轮换，充分利用官方 + 镜像的带宽
+            ordered = (
+                sources_ranges[worker_index % len(sources_ranges):]
+                + sources_ranges[: worker_index % len(sources_ranges)]
+            )
+            last_error = ""
+            for attempt in range(2):
+                for source in ordered:
+                    if cancel is not None and cancel.is_set():
+                        return
+                    try:
+                        _download_range(source, start, end, tmp, cancel)
+                        report(expected)
+                        last_error = ""
+                        break
+                    except UpdateError as exc:
+                        if str(exc) == "已取消下载":
+                            return
+                        last_error = str(exc)
+                    except Exception as exc:  # noqa: BLE001
+                        last_error = str(exc)
+                if not last_error:
+                    break
+                if attempt == 0:
+                    time.sleep(0.2)
+            if last_error:
+                with lock:
+                    failures.append(last_error)
+                return
+
+    try:
+        workers = []
+        for index in range(min(max_threads, chunk_total)):
+            thread = threading.Thread(
+                target=worker, args=(index,), name=f"update-dl-{index}", daemon=True
+            )
+            thread.start()
+            workers.append(thread)
+        for thread in workers:
+            thread.join()
+    finally:
+        pass
+
+    if cancel is not None and cancel.is_set():
+        _cleanup(tmp)
+        raise UpdateError("已取消下载")
+    if failures:
+        _cleanup(tmp)
+        raise UpdateError(f"下载失败：{failures[0]}")
+    if done_bytes != total or tmp.stat().st_size != total:
+        _cleanup(tmp)
+        raise UpdateError("下载不完整，请重试")
+    os.replace(tmp, dest_path)
+    return dest_path
+
+
+def _cleanup(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass

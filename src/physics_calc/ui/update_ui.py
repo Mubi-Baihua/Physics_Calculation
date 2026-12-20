@@ -1,0 +1,248 @@
+"""桌面端在线更新流程（PySide6）。
+
+* 启动时（勾选「自动更新」）或点「检查更新」时在后台线程请求 GitHub Release；
+* 发现新版本 → 弹窗询问是否下载 → 确认后在后台下载，进度只显示在设置页，
+  下载期间界面照常可用；
+* 下载完成 → 弹窗询问是否现在安装 → 确认后启动安装程序并退出当前程序。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QProcess, QSettings, QStandardPaths, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+
+from .. import __version__
+from ..core import updater
+from ..core.updater import ReleaseInfo, UpdateError
+
+
+def default_download_dir() -> Path:
+    location = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+    if location:
+        return Path(location)
+    return Path.home() / "Downloads"
+
+
+def launch_installer(path: Path) -> str | None:
+    """启动下载好的安装包；成功返回 None，失败返回错误说明。"""
+    target = str(path)
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(target)  # type: ignore[attr-defined]
+            return None
+        if sys.platform == "darwin":
+            ok, _pid = QProcess.startDetached("open", [target])
+        else:
+            ok, _pid = QProcess.startDetached("xdg-open", [target])
+        if not ok:
+            return "无法启动安装程序"
+        return None
+    except OSError as exc:
+        return str(exc)
+
+
+class UpdateManager(QObject):
+    """管理检查更新与后台下载；进度/提示通过信号发给设置页。"""
+
+    #: (done_bytes, total_bytes)
+    progressChanged = Signal(object, object)
+    #: 状态提示文字（设置页版本行下方显示）
+    hintChanged = Signal(str)
+    #: 下载状态：True 表示下载中（设置页显示进度条）
+    busyChanged = Signal(bool)
+
+    _checkDone = Signal(bool, object, object)  # manual, ReleaseInfo|None, error|None
+    _progress = Signal(object, object)
+    _downloadDone = Signal(object, object)  # path|None, error|None
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._checking = False
+        self._downloading = False
+        self._cancel = threading.Event()
+        self._job_id = 0
+        self.current: ReleaseInfo | None = None
+        self.downloaded: Path | None = None
+        self.done = 0
+        self.total = 0
+        self.message = ""
+        self._last_emit = 0.0
+        self._last_percent = -1
+
+        self._checkDone.connect(self._on_check_done)
+        self._progress.connect(self._on_progress)
+        self._downloadDone.connect(self._on_download_done)
+
+    # -- 配置 -------------------------------------------------------------
+    @staticmethod
+    def auto_update_enabled() -> bool:
+        return bool(QSettings("PhysicsCalc", "PhysicsCalc").value("settings/auto_update", True, type=bool))
+
+    @property
+    def busy(self) -> bool:
+        return self._checking or self._downloading
+
+    # -- 检查更新 ---------------------------------------------------------
+    def check(self, *, manual: bool = False) -> None:
+        if self.busy:
+            if manual and self._downloading and self.current is not None:
+                self.hintChanged.emit(f"正在下载新版本 {self.current.version}…")
+            return
+        self._checking = True
+        self._job_id += 1
+        job = self._job_id
+        if manual:
+            self.hintChanged.emit("正在检查更新…")
+
+        def work() -> None:
+            try:
+                update, _latest = updater.check_latest_release(__version__)
+                self._checkDone.emit(manual, update, None)
+            except UpdateError as exc:
+                self._checkDone.emit(manual, None, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                self._checkDone.emit(manual, None, f"检查更新失败：{exc}")
+
+        threading.Thread(target=work, name="update-check", daemon=True).start()
+
+    def _on_check_done(self, manual: bool, update: object, error: object) -> None:
+        self._checking = False
+        if error:
+            if manual:
+                self.hintChanged.emit(str(error))
+            return
+        if not isinstance(update, ReleaseInfo):
+            if manual:
+                self.hintChanged.emit(f"当前版本 {__version__} 已是最新版本。")
+            return
+        self.current = update
+        self.done = 0
+        self.total = 0
+        notes = update.notes.strip()
+        if len(notes) > 1500:
+            notes = notes[:1500] + "\n…（完整内容见 Release 页面）"
+        detail = notes or "点击「下载更新」后会在后台下载，可在设置页查看进度，下载期间可以继续使用。"
+        box = QMessageBox(self.parent() if isinstance(self.parent(), QWidget) else None)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("发现新版本")
+        box.setText(f"发现新版本 {update.version}（当前版本 {__version__}）\n\n是否现在下载更新？")
+        box.setInformativeText(detail)
+        download_btn = box.addButton("下载更新", QMessageBox.AcceptRole)
+        box.addButton("稍后", QMessageBox.RejectRole)
+        box.setDefaultButton(download_btn)
+        box.exec()
+        if box.clickedButton() is download_btn:
+            self.start_download()
+        else:
+            self.hintChanged.emit(f"发现新版本 {update.version}，已暂缓下载。")
+
+    # -- 下载 -------------------------------------------------------------
+    def start_download(self) -> None:
+        update = self.current
+        if update is None or self._downloading:
+            return
+        asset = update.asset_for()
+        if asset is None:
+            self.hintChanged.emit("当前平台没有可用的安装包。")
+            return
+        self._downloading = True
+        self._cancel.clear()
+        self.done = 0
+        self.total = asset.size or 0
+        self.downloaded = None
+        self.message = f"正在下载新版本 {update.version}…"
+        self.busyChanged.emit(True)
+        self.hintChanged.emit(self.message)
+        self.progressChanged.emit(self.done, self.total)
+        dest = default_download_dir() / asset.name
+        self._job_id += 1
+        job = self._job_id
+
+        def on_progress(done: int, total: int) -> None:
+            if job != self._job_id:
+                return
+            now = time.monotonic()
+            percent = int(done * 100 / total) if total else 0
+            if now - self._last_emit < 0.12 and percent == self._last_percent and done != total:
+                return
+            self._last_emit = now
+            self._last_percent = percent
+            self._progress.emit(done, total)
+
+        def work() -> None:
+            try:
+                path = updater.download_file(
+                    asset.url,
+                    dest,
+                    progress=on_progress,
+                    threads=8,
+                    cancel=self._cancel,
+                )
+                self._downloadDone.emit(path, None)
+            except UpdateError as exc:
+                self._downloadDone.emit(None, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                self._downloadDone.emit(None, f"下载失败：{exc}")
+
+        threading.Thread(target=work, name="update-download", daemon=True).start()
+
+    def _on_progress(self, done: object, total: object) -> None:
+        self.done = int(done or 0)
+        self.total = int(total or 0)
+        if self.total:
+            self.message = (
+                f"正在下载新版本 {self.current.version if self.current else ''}"
+                f"（{self.done * 100 // self.total}%）…"
+            )
+        self.progressChanged.emit(self.done, self.total)
+        if self.total:
+            self.hintChanged.emit(self.message)
+
+    def _on_download_done(self, path: object, error: object) -> None:
+        self._downloading = False
+        self.busyChanged.emit(False)
+        if error or not path:
+            self.message = str(error or "下载失败")
+            self.hintChanged.emit(self.message)
+            QMessageBox.warning(
+                self.parent() if isinstance(self.parent(), QWidget) else None,
+                "下载失败",
+                str(error or "下载失败"),
+            )
+            return
+        self.downloaded = Path(str(path))
+        self.done = self.total or self.done
+        self.message = f"新版本 {self.current.version if self.current else ''} 已下载完成。"
+        self.hintChanged.emit(self.message)
+        self.progressChanged.emit(self.done, self.total)
+        version = self.current.version if self.current else ""
+        box = QMessageBox(self.parent() if isinstance(self.parent(), QWidget) else None)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("下载完成")
+        box.setText(
+            f"新版本 {version} 已下载完成：\n{self.downloaded}\n\n是否现在安装？"
+            "安装程序会自动启动，当前程序随后退出。"
+        )
+        install_btn = box.addButton("立即安装", QMessageBox.AcceptRole)
+        box.addButton("稍后", QMessageBox.RejectRole)
+        box.setDefaultButton(install_btn)
+        box.exec()
+        if box.clickedButton() is install_btn:
+            problem = launch_installer(self.downloaded)
+            if problem:
+                QMessageBox.warning(
+                    self.parent() if isinstance(self.parent(), QWidget) else None,
+                    "无法启动安装程序",
+                    f"{problem}\n\n安装包位置：{self.downloaded}",
+                )
+                return
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()

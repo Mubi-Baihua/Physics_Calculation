@@ -85,4 +85,5 @@ def main(argv: list[str] | None = None) -> int:
 
     window = MainWindow(mobile=True if mobile else None)
     window.show()
+    window.auto_check_updates()
     return app.exec()

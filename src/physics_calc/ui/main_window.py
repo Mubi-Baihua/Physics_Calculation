@@ -78,6 +78,7 @@ from .panels import (
     copy_hint,
     fit_dialog,
 )
+from .update_ui import UpdateManager
 
 LAYOUT_VERSION = 5
 
@@ -146,6 +147,12 @@ class MainWindow(QMainWindow):
         self.mobile = is_mobile_platform() if mobile is None else mobile
 
         self._create_panels()
+        # 在线更新：下载在后台线程进行，进度只显示在设置页
+        self._update_manager = UpdateManager(self)
+        self._bind_update_page(self.settings_page)
+        self._update_manager.hintChanged.connect(self._on_update_hint)
+        self._update_manager.progressChanged.connect(self._on_update_progress)
+        self._update_manager.busyChanged.connect(self._on_update_busy)
         # 历史面板已从本地恢复，方向键翻看旧输入也要立即可用
         self.input_panel.set_history(self.history_panel.items)
         if not self.mobile:
@@ -167,6 +174,46 @@ class MainWindow(QMainWindow):
         else:
             self._build_layout()
         self._restore_geometry()
+
+    def _bind_update_page(self, page: SettingsPage) -> None:
+        page.checkUpdateRequested.connect(lambda: self._update_manager.check(manual=True))
+        # 新打开的设置页先同步当前下载状态
+        page.show_update_hint(self._update_manager.message)
+        if self._update_manager.busy or self._update_manager.downloaded is not None:
+            page.set_update_progress(
+                self._update_manager.done,
+                self._update_manager.total,
+                active=self._update_manager.busy,
+            )
+
+    def _on_update_hint(self, text: str) -> None:
+        pages = [self.settings_page]
+        if self._settings_dialog is not None:
+            pages.append(self._settings_dialog.page)
+        for page in pages:
+            page.show_update_hint(text)
+
+    def _on_update_progress(self, done: object, total: object) -> None:
+        pages = [self.settings_page]
+        if self._settings_dialog is not None:
+            pages.append(self._settings_dialog.page)
+        for page in pages:
+            page.set_update_progress(int(done or 0), int(total or 0), active=True)
+
+    def _on_update_busy(self, busy: bool) -> None:
+        pages = [self.settings_page]
+        if self._settings_dialog is not None:
+            pages.append(self._settings_dialog.page)
+        for page in pages:
+            if busy:
+                page.set_update_progress(0, 0, active=True)
+            elif self._update_manager.downloaded is None:
+                page.progress_box.hide()
+
+    def auto_check_updates(self) -> None:
+        """启动后按「自动更新」开关静默检查一次。"""
+        if UpdateManager.auto_update_enabled():
+            QTimer.singleShot(1200, lambda: self._update_manager.check(manual=False))
 
     # -- 构建 -------------------------------------------------------------
     def _create_panels(self) -> None:
@@ -1341,6 +1388,7 @@ class MainWindow(QMainWindow):
             dialog.importRequested.connect(
                 lambda name, dlg=dialog: self.import_data(name, parent=dlg)
             )
+            self._bind_update_page(dialog.page)
             self._settings_dialog = dialog
         self._settings_dialog.show()
         self._settings_dialog.raise_()
