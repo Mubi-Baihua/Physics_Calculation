@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QLabel,
     QLineEdit,
     QListWidgetItem,
+    QPushButton,
     QScrollArea,
     QStyle,
     QStyleOptionViewItem,
@@ -74,6 +75,62 @@ class UiHelperTests(unittest.TestCase):
         self.assertEqual(theme.DARK_TOKENS["SURFACE"], "#2D2D2D")
         self.assertIn("background: #2D2D2D;", theme.DARK_QSS)
         self.assertIn("selection-color: #FFFFFF;", theme.DARK_QSS)
+
+    def test_desktop_inserts_symbols_formulas_and_units_at_cursor(self) -> None:
+        """电脑端快捷符号、公式和单位都像正常输入一样插在光标处，有选中文字则替换。"""
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {storage.ENV_OVERRIDE: directory, "PHYSICS_CALC_NO_STATE": "1"},
+            ):
+                window = MainWindow(mobile=True)
+                try:
+                    edit = window.input_panel.edit
+
+                    # 快捷符号：在 1 和 2 之间点「+」
+                    edit.setText("12")
+                    edit.setCursorPosition(1)
+                    plus = next(
+                        button
+                        for button in window.input_panel.keypad.findChildren(QPushButton)
+                        if button.text() == "+"
+                    )
+                    plus.click()
+                    self.assertEqual(edit.text(), "1+2")
+                    self.assertEqual(edit.cursorPosition(), 2)
+
+                    # 选中文字时替换，而不是把内容挤到一边
+                    edit.setText("U=6V,R=4Ω")
+                    edit.setSelection(2, 3)
+                    window._insert_unit("9V")
+                    self.assertEqual(edit.text(), "U=9VR=4Ω")
+                    self.assertEqual(edit.cursorPosition(), 4)
+
+                    # 单位紧接在光标处，例如 6 后面插 V 得到 6V
+                    edit.setText("U=6,R=4Ω")
+                    edit.setCursorPosition(3)
+                    window._insert_unit("V")
+                    self.assertEqual(edit.text(), "U=6V,R=4Ω")
+                    self.assertEqual(edit.cursorPosition(), 4)
+
+                    # 公式插在光标处，不改变光标后面的已有内容
+                    formula = get_library().formulas[0]
+                    equation = formula.equation.replace(" ", "")
+                    edit.setText("A=1,B=2")
+                    edit.setCursorPosition(3)
+                    window._insert_formula(formula)
+                    self.assertEqual(edit.text(), "A=1" + equation + ",B=2")
+                    self.assertEqual(edit.cursorPosition(), 3 + len(equation))
+
+                    # 只填求解目标同样插在光标处
+                    target = formula.symbols[0] if formula.symbols else ""
+                    edit.setText("A=1,B=2")
+                    edit.setCursorPosition(3)
+                    window._use_formula(formula)
+                    self.assertEqual(edit.text(), "A=1=" + target + ",B=2")
+                    self.assertEqual(edit.cursorPosition(), 4 + len(target))
+                finally:
+                    window.close()
 
     def test_normalize_variable_name(self) -> None:
         self.assertEqual(normalize_variable_name(" X "), "x")

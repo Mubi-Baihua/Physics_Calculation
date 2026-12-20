@@ -61,7 +61,7 @@ from .mathrender import MathDelegate
 # ---------------------------------------------------------------------------
 # 小工具
 # ---------------------------------------------------------------------------
-#: 手机输入框下方的快捷键：键盘上不好找的符号，点一下插到光标处
+#: 输入框下方的快捷键：键盘上不好找的符号，点一下插到光标处
 QUICK_KEYS = ("+", "−", "×", "÷", "=", "(", ")", "√")
 
 
@@ -227,12 +227,9 @@ class InputPanel(QWidget):
         self.edit.setCursorPosition(len(text))
 
     def insert_text(self, text: str) -> None:
-        """在光标处插入一段文字（手机快捷键用）。"""
+        """像正常输入一样，在光标处插入文字（有选中内容则替换），并定位到插入内容之后。"""
         edit = self.edit
-        position = edit.cursorPosition()
-        current = edit.text()
-        edit.setText(current[:position] + text + current[position:])
-        edit.setCursorPosition(position + len(text))
+        edit.insert(text)
         edit.setFocus()
 
     def set_keypad_visible(self, enabled: bool = True) -> None:

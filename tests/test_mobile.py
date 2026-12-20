@@ -126,9 +126,36 @@ def test_ambiguity_and_formula_choice() -> None:
     groups = controller.formula_groups("速度")
     check(groups and groups[0][0] == "运动", "公式搜索命中「运动」分类")
     formula = groups[0][1][0]
-    check(controller.formula_input("U=6V", formula) == "U=6V,v=s/t", "插入公式接在已有输入后")
-    check(controller.formula_target_input("U=6V", formula) == "U=6V,=v", "只填求解目标")
-    check(controller.formula_input("U=6V,", formula) == "U=6V,v=s/t", "不会重复逗号")
+    addition = formula.equation.replace(" ", "")
+    new_text, cursor = MobileController.insert_text_at("U=6V,A=1", addition, (4, 4))
+    check(new_text == "U=6V" + addition + ",A=1", f"公式插在光标处：{new_text}")
+    check(cursor == 4 + len(addition), "插入公式后光标位于公式之后")
+    target = formula.symbols[0] if formula.symbols else ""
+    new_text, cursor = MobileController.insert_text_at("U=6V,A=1", f"={target}", (4, 4))
+    check(new_text == "U=6V=" + target + ",A=1", f"求解目标插在光标处：{new_text}")
+
+
+def test_cursor_insertion() -> None:
+    insert = MobileController.insert_text_at
+
+    new_text, cursor = insert("U=6V", "+", None)
+    check(new_text == "U=6V+" and cursor == 5, "未记录选区时插到末尾")
+    new_text, cursor = insert("12", "+", (1, 1))
+    check(new_text == "1+2" and cursor == 2, "光标在中间时插在光标前")
+    new_text, cursor = insert("U=6V,R=4Ω", "9V", (2, 5))
+    check(new_text == "U=9VR=4Ω" and cursor == 4, "选中文字时替换选中内容")
+    new_text, cursor = insert("abcdef", "X", (4, 1))
+    check(new_text == "aXef" and cursor == 2, "反向选区同样按范围替换")
+    new_text, cursor = insert("ABC", "X", (-5, 99))
+    check(new_text == "X" and cursor == 1, "越界选区被限制在文本内")
+    new_text, cursor = insert("ABC", "X", (99, 99))
+    check(new_text == "ABCX" and cursor == 4, "光标超过长度时按末尾处理")
+    new_text, cursor = insert("", "=", (2, 2))
+    check(new_text == "=" and cursor == 1, "空输入框插入后光标在符号后")
+
+    check(MobileController.normalize_selection("abcdef", 4, 1) == (1, 4), "选区归一化为升序")
+    check(MobileController.normalize_selection("abcdef", None, None) == (6, 6), "空选区默认在末尾")
+    check(MobileController.normalize_selection("", 3, -2) == (0, 0), "空文本选区归零")
 
 
 def test_variables_and_constants() -> None:
@@ -221,6 +248,134 @@ def test_variable_persistence() -> None:
     MobileController().clear_assignments()
 
 
+def test_app_cursor_insertion_if_flet_available() -> None:
+    """守卫测试：真实 Flet 控件下，手机端快捷符号/公式/单位都在光标处插入。"""
+    try:
+        import asyncio
+        import types
+
+        import flet as ft
+    except ImportError:
+        print("  skip test_app_cursor_insertion_if_flet_available（未安装 flet）")
+        return
+
+    from physics_calc.mobile.app import MobileApp
+
+    class FakePage:
+        height = 800
+        width = 400
+
+        def __init__(self) -> None:
+            self.updates: list[tuple] = []
+            self.tasks: list[tuple] = []
+            self.dialogs: list = []
+            self.controls: list = []
+
+        def update(self, *controls) -> None:
+            self.updates.append(controls)
+
+        def run_task(self, handler, *args, **kwargs):
+            self.tasks.append((handler, args, kwargs))
+
+        def show_dialog(self, dialog) -> None:
+            self.dialogs.append(dialog)
+
+        def pop_dialog(self) -> None:
+            if self.dialogs:
+                self.dialogs.pop()
+
+    page = FakePage()
+    app = MobileApp(page)
+
+    def select(base: int, extent: int) -> None:
+        app._on_input_selection_change(
+            types.SimpleNamespace(
+                selection=ft.TextSelection(base_offset=base, extent_offset=extent)
+            )
+        )
+
+    def run_last_task() -> None:
+        handler, args, kwargs = page.tasks[-1]
+        asyncio.run(handler(*args, **kwargs))
+
+    # 光标在 12 中间：点 + 得到 1+2，并把光标停在 + 后面
+    app._input.value = "12"
+    select(1, 1)
+    check(app._input_selection == (1, 1), "记录输入框光标位置")
+    app._insert_text("+")
+    check(app._input.value == "1+2", f"快捷符号插在光标处：{app._input.value}")
+    check(app._input_selection == (2, 2), "立即记录插入后的光标")
+    check(len(page.tasks) == 1, "安排一次光标同步任务")
+    # 写 value 时 Flutter 会把光标重置到末尾并回发事件，应被忽略
+    select(3, 3)
+    check(app._input_selection == (2, 2), "忽略程序改 value 引起的末尾光标事件")
+    run_last_task()
+    check(app._input.selection.base_offset == 2, "同步后客户端光标位于 + 之后")
+    check(app._input.selection.extent_offset == 2, "插入后不保留选区")
+    check(app._pending_cursor is None, "同步完成后清除待处理状态")
+
+    # 选中一段时，插入会替换选中文字
+    app._input.value = "U=6V,R=4Ω"
+    select(2, 5)  # "6V,"
+    app._insert_text("9V")
+    check(app._input.value == "U=9VR=4Ω", f"插入替换选中文字：{app._input.value}")
+    check(app._input_selection == (4, 4), "替换后光标在插入内容之后")
+    run_last_task()
+    check(app._input.selection.base_offset == 4, "客户端光标与替换结果一致")
+
+    # 连续快速点两个符号：使用最新光标，旧同步任务不覆盖新位置
+    app._input.value = "12"
+    select(1, 1)
+    app._insert_text("+")
+    app._insert_text("(")
+    check(app._input.value == "1+(2", f"连续插入按最新光标追加：{app._input.value}")
+    check(app._input_selection == (3, 3), "连续插入后光标继续前进")
+    first_handler, first_args, first_kwargs = page.tasks[-2]
+    asyncio.run(first_handler(*first_args, **first_kwargs))
+    check(app._input.value == "1+(2", "旧任务不改变文本")
+    check(app._pending_cursor == 3, "旧同步任务被丢弃，仍等待最新任务")
+    run_last_task()
+    check(app._input.selection.base_offset == 3, "最终光标位于最后一个符号之后")
+
+    # 公式与求解目标同样插在光标处
+    groups = app.controller.formula_groups("速度")
+    formula = groups[0][1][0] if groups and groups[0][1] else None
+    if formula is not None:
+        equation = formula.equation.replace(" ", "")
+        app._input.value = "A=1,B=2"
+        select(3, 3)
+        app._insert_formula(formula)
+        check(
+            app._input.value == "A=1" + equation + ",B=2",
+            f"公式插在光标处：{app._input.value}",
+        )
+        check(app._input_selection == (3 + len(equation), 3 + len(equation)), "公式后光标位置")
+        run_last_task()
+        check(app._input.selection.base_offset == 3 + len(equation), "公式同步后的客户端光标")
+
+        target = formula.symbols[0] if formula.symbols else ""
+        app._input.value = "A=1,B=2"
+        select(3, 3)
+        app._use_formula(formula)
+        check(
+            app._input.value == "A=1=" + target + ",B=2",
+            f"求解目标插在光标处：{app._input.value}",
+        )
+        run_last_task()
+        check(app._input.selection.base_offset == 4 + len(target), "求解目标同步后的客户端光标")
+
+    # 单位同样插在光标处
+    app._input.value = "U=6,R=4Ω"
+    select(3, 3)
+    app._unit_rows = [("V", "6", "基准单位")]
+    app._unit_sel = (0, 0)
+    app._insert_selected_unit()
+    check(app._input.value == "U=6V,R=4Ω", f"单位插在光标处：{app._input.value}")
+    check(app._input_selection == (4, 4), "单位插入后的光标位置")
+    run_last_task()
+    check(app._input.selection.base_offset == 4, "单位同步后的客户端光标")
+
+
 def test_formula_and_unit_tables() -> None:
     controller = MobileController()
     controller.reset_data()
@@ -303,8 +458,10 @@ def main() -> int:
         test_normalize_name,
         test_submit_and_history,
         test_ambiguity_and_formula_choice,
+        test_cursor_insertion,
         test_variables_and_constants,
         test_variable_persistence,
+        test_app_cursor_insertion_if_flet_available,
         test_formula_and_unit_tables,
         test_json_editing,
     ):

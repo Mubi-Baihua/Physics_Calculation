@@ -115,8 +115,8 @@ HELP_TEXT = """<b>输入规则</b>
 <li>同一物理量有多条公式时（例如串联与并联），结果表上方会给出单选按钮，选择后重新计算。</li>
 </ul>
 <b>计算</b>：按回车键。<b>Ctrl+Shift+字母</b>（也认 Ctrl+Alt+字母）可将选中的结果赋给一个字母——字母变量一律小写，按下的快捷键是大写也会自动转成小写；该字母在输入中被引用时参与计算。
-<br><b>手机</b>：输入框下面有一排 <code>+ − × ÷ = ( ) √</code>，点一下加到算式末尾，不用在键盘里翻符号。
-<br><b>公式表 / 单位表</b>：单击只选中，<b>点「复制」按钮才复制</b>到剪贴板（右键/长按菜单里也有复制项）；单击、双击都不会改动输入框，需要填进输入框请点「插入」。
+<br><b>快捷符号</b>：<code>+ − × ÷ = ( ) √</code> 点一下插到光标处（电脑端在按钮行，「语法」右边；手机端在输入框下面），不用在键盘里翻符号。
+<br><b>公式表 / 单位表</b>：单击只选中，<b>点「复制」按钮才复制</b>到剪贴板（右键/长按菜单里也有复制项）；单击、双击都不会改动输入框，需要填进输入框请点「插入」，插入的公式和单位同样位于光标处。
 """
 
 
@@ -1077,33 +1077,25 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("已清空全部赋值。", 4000)
 
     # -- 公式 / 单位 ------------------------------------------------------
-    def _join_input(self, addition: str) -> str:
-        """把新内容接在输入框已有内容之后，只保留必要的分隔逗号。"""
-        base = self.input_panel.edit.text().strip().rstrip(",，").strip()
-        return f"{base},{addition}" if base else addition
-
+    # 公式、单位与快捷符号都和正常输入法一样插在光标处：有选中文字就替换，
+    # 插入后光标停在插入内容之后。
     def _insert_formula(self, formula: Formula) -> None:
         equation = formula.equation.replace(" ", "")
-        self.input_panel.set_text(self._join_input(equation))
+        self.input_panel.insert_text(equation)
         self.statusBar().showMessage(
             f"已插入 {formula.pretty}，请补充已知量后按回车键。", 8000
         )
 
     def _use_formula(self, formula: Formula) -> None:
         target = formula.symbols[0] if formula.symbols else ""
-        self.input_panel.set_text(self._join_input(f"={target}"))
+        self.input_panel.insert_text(f"={target}")
         self.statusBar().showMessage(
             f"已填入求解目标 {target}（{formula.pretty}），请补充已知量后按回车键。", 8000
         )
 
     def _insert_unit(self, symbol: str) -> None:
         """把单位紧接在光标处，例如先写 6 再插入 V 得到 6V。"""
-        edit = self.input_panel.edit
-        text = edit.text()
-        position = edit.cursorPosition()
-        edit.setText(text[:position] + symbol + text[position:])
-        edit.setCursorPosition(position + len(symbol))
-        edit.setFocus()
+        self.input_panel.insert_text(symbol)
         self.statusBar().showMessage(f"已插入单位 {symbol}。", 4000)
 
     def copy_to_clipboard(self, text: str) -> None:

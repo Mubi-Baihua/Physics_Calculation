@@ -307,20 +307,39 @@ class MobileController:
         save_assignments(self.assigned)
         return "已清空全部赋值。"
 
-    # -- 公式插入 ---------------------------------------------------------
+    # -- 输入框插入：光标位置 -------------------------------------------------
     @staticmethod
-    def join_input(base: str, addition: str) -> str:
-        stripped = (base or "").strip().rstrip(",，").strip()
-        return f"{stripped},{addition}" if stripped else addition
+    def normalize_selection(
+        text: str, base: int | None, extent: int | None
+    ) -> tuple[int, int]:
+        """把 Flet 的选区偏移限制在当前文本范围内，并归一化成 (start, end)。"""
+        length = len(text or "")
 
-    def formula_input(self, base: str, formula: Formula) -> str:
-        """插入公式：接在输入框现有内容后面，只保留必要的分隔逗号。"""
-        return self.join_input(base, formula.equation.replace(" ", ""))
+        def clamp(value, fallback: int) -> int:
+            if value is None:
+                return fallback
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                return fallback
+            return max(0, min(number, length))
 
-    def formula_target_input(self, base: str, formula: Formula) -> str:
-        """只填求解目标：接在现有已知量后面写 ``=符号``。"""
-        target = formula.symbols[0] if formula.symbols else ""
-        return self.join_input(base, f"={target}")
+        start = clamp(base, length)
+        end = clamp(extent, start)
+        return (start, end) if start <= end else (end, start)
+
+    @staticmethod
+    def insert_text_at(
+        text: str, token: str, selection: tuple[int, int] | None = None
+    ) -> tuple[str, int]:
+        """像输入法一样在光标处插入 token：有选中文字则替换，返回新文本与插入后的光标。"""
+        content = text or ""
+        if selection is None:
+            start = end = len(content)
+        else:
+            start, end = MobileController.normalize_selection(content, *selection)
+        new_text = content[:start] + token + content[end:]
+        return new_text, start + len(token)
 
     # -- 查询：公式表 / 单位表 --------------------------------------------
     def formula_groups(self, keyword: str = "") -> list[tuple[str, list[Formula]]]:

@@ -169,11 +169,11 @@ HELP_MARKDOWN = f"""# 语法说明
 **计算**
 
 - 按键盘上的回车或点「计算」按钮。
-- 输入框下方有 `{QUICK_KEYS_HELP}` 一排快捷键，点一下加到算式末尾，不用在键盘里翻符号。
+- 输入框下方有 `{QUICK_KEYS_HELP}` 一排快捷键，像正常输入一样点一下插到光标处（有选中文字则替换），不用在键盘里翻符号。
 
 **公式 / 单位**
 
-- 单击只选中；点「复制」按钮才复制到剪贴板，点「插入」才会写进输入框。
+- 单击只选中；点「复制」按钮才复制到剪贴板，点「插入」才会写进输入框，公式和单位同样插在输入框光标处。
 - 长按可以打开更多操作（新增、删除、只填求解目标等）。
 
 **历史记录**
@@ -233,6 +233,14 @@ class MobileApp:
         self._share: ft.Share | None = None
 
         self._compact = False
+
+        # 输入框最近一次的光标/选区（已归一化为 start <= end）与光标同步状态：
+        # 快捷符号、公式、单位都按这个位置插入，而不是盲目接到末尾。
+        self._input_selection: tuple[int, int] = (0, 0)
+        self._selection_generation = 0
+        self._pending_cursor: int | None = None
+        self._pending_text: str | None = None
+
         self._build_controls()
 
     # ==================================================================
@@ -630,6 +638,7 @@ class MobileApp:
             keyboard_type=ft.KeyboardType.NUMBER,
             capitalization=ft.TextCapitalization.NONE,
             on_change=self._on_input_change,
+            on_selection_change=self._on_input_selection_change,
             on_submit=self._on_submit_click,
             on_focus=self._on_input_focus,
         )
@@ -670,11 +679,73 @@ class MobileApp:
     def _on_input_change(self, _event) -> None:
         # 输入过程中不解析、不计算：只按需收起旧的歧义选项，
         # 输入框本身不回写，中文输入法提交单位时光标不会跳走。
+        if self._pending_cursor is not None and (self._input.value or "") != self._pending_text:
+            # 用户在待同步光标的间隙里手动改了文本，放弃旧的同步位置
+            self._cancel_pending_cursor()
         if self._choice_host.controls or self._choice_host.visible:
             self._reset_input_choices()
             self.page.update(self._choice_host)
 
+    def _on_input_selection_change(self, event) -> None:
+        """记录输入框真实的光标/选区；点选其他页导致失焦时也会保留最后一次位置。"""
+        selection = getattr(event, "selection", None)
+        if selection is None:
+            return
+        text = self._input.value or ""
+        normalized = MobileController.normalize_selection(
+            text,
+            getattr(selection, "base_offset", None),
+            getattr(selection, "extent_offset", None),
+        )
+        if self._pending_cursor is not None:
+            # 程序写入 value 后 Flutter 会先把光标放到末尾并回发事件，这不是用户移动光标
+            if self._pending_text == text and normalized == (len(text), len(text)):
+                return
+            # 其它位置说明用户在插入位置同步前主动移动了光标，取消旧的待同步任务
+            self._cancel_pending_cursor()
+        self._input_selection = normalized
+
+    def _cancel_pending_cursor(self) -> None:
+        self._selection_generation += 1
+        self._pending_cursor = None
+        self._pending_text = None
+
+    def _set_input_value_at(self, text: str, cursor: int) -> None:
+        """写入新文本，并把光标放到 cursor（像输入法一样停在插入内容之后）。
+
+        Flet 在同一帧里同时下发 value 和 selection 时，value 会覆盖 selection，
+        光标被重置到末尾；所以先更新 value，等客户端应用后再单独写 selection。
+        """
+        self._selection_generation += 1
+        generation = self._selection_generation
+        self._pending_cursor = cursor
+        self._pending_text = text
+        self._input_selection = (cursor, cursor)
+        self._input.value = text
+        self.page.run_task(self._sync_input_cursor, generation, text, cursor)
+
+    async def _sync_input_cursor(self, generation: int, text: str, cursor: int) -> None:
+        await asyncio.sleep(0.04)
+        if generation != self._selection_generation:
+            return
+        if (self._input.value or "") != text:
+            self._pending_cursor = None
+            self._pending_text = None
+            return
+        self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
+        self._pending_cursor = None
+        self._pending_text = None
+        self.page.update(self._input)
+
+    def _insert_at_cursor(self, token: str) -> None:
+        """在最近一次光标/选区处插入 token：有选中文字则替换，光标停在 token 之后。"""
+        text = self._input.value or ""
+        new_text, cursor = MobileController.insert_text_at(text, token, self._input_selection)
+        self._set_input_value_at(new_text, cursor)
+
     def _clear_input(self, _event=None) -> None:
+        self._cancel_pending_cursor()
+        self._input_selection = (0, 0)
         self._input.value = ""
         self._input.selection = ft.TextSelection(base_offset=0, extent_offset=0)
         self._reset_input_choices()
@@ -690,19 +761,17 @@ class MobileApp:
         self.page.update()
 
     def _set_input_text(self, text: str, *, cursor_at_end: bool = True) -> None:
+        self._cancel_pending_cursor()
         self._input.value = text
         if cursor_at_end:
+            self._input_selection = (len(text), len(text))
             self._input.selection = ft.TextSelection(
                 base_offset=len(text), extent_offset=len(text)
             )
 
     def _insert_text(self, token: str) -> None:
-        # 快捷符号统一追加到输入框末尾（与电脑端一致）；不读 selection，
-        # 避免输入框失焦后服务端记录的光标停在旧位置/0，把符号插到算式前面。
-        new_text = (self._input.value or "") + token
-        self._input.value = new_text
-        cursor = len(new_text)
-        self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
+        # 快捷符号按当前光标/选区插入：有选中内容就替换，光标停在符号之后
+        self._insert_at_cursor(token)
         self._reset_input_choices()
         self.page.update()
 
@@ -1765,7 +1834,7 @@ class MobileApp:
             self._snack("请先选择公式。")
             self.page.update()
             return
-        self._set_input_text(self.controller.formula_input(self._input.value or "", formula))
+        self._insert_at_cursor(formula.equation.replace(" ", ""))
         self._reset_input_choices()
         self._snack(f"已插入 {formula.pretty}，请补充已知量后按回车键。")
         self.page.update()
@@ -1776,7 +1845,7 @@ class MobileApp:
             self.page.update()
             return
         target = formula.symbols[0] if formula.symbols else ""
-        self._set_input_text(self.controller.formula_target_input(self._input.value or "", formula))
+        self._insert_at_cursor(f"={target}")
         self._reset_input_choices()
         self._snack(f"已填入求解目标 {target}（{formula.pretty}），请补充已知量后按回车键。")
         self.page.update()
@@ -2153,12 +2222,7 @@ class MobileApp:
         symbol = self._selected_unit_symbol() or self._unit_name
         if not symbol:
             return
-        # 点选单位表时输入框会失焦，服务端记录的 selection 可能停在 0；
-        # 单位统一追加到算式末尾，避免插到最前面。
-        new_text = (self._input.value or "") + symbol
-        self._input.value = new_text
-        cursor = len(new_text)
-        self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
+        self._insert_at_cursor(symbol)
         self._reset_input_choices()
         self._snack(f"已插入单位 {symbol}。")
         self.page.update()
