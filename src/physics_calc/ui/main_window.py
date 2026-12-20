@@ -180,13 +180,13 @@ class MainWindow(QMainWindow):
     def _bind_update_page(self, page: SettingsPage) -> None:
         page.checkUpdateRequested.connect(lambda: self._update_manager.check(manual=True))
         page.cancelUpdateRequested.connect(self._update_manager.cancel)
-        # 新打开的设置页先同步当前下载状态
+        # 新打开的设置页先同步当前下载状态；没有下载时不显示进度条
         page.show_update_hint(self._update_manager.message)
-        if self._update_manager.busy or self._update_manager.downloaded is not None:
+        if self._update_manager.busy:
             page.set_update_progress(
                 self._update_manager.done,
                 self._update_manager.total,
-                active=self._update_manager.busy,
+                active=True,
             )
 
     def _on_update_hint(self, text: str) -> None:
@@ -211,8 +211,8 @@ class MainWindow(QMainWindow):
         for page in pages:
             if busy:
                 page.set_update_progress(0, 0, active=True)
-            elif self._update_manager.downloaded is None:
-                page.progress_box.hide()
+            else:
+                page.set_update_progress(0, 0, active=False)
 
     def auto_check_updates(self) -> None:
         """启动后按「自动更新」开关静默检查一次。"""

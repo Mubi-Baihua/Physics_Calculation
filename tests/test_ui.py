@@ -615,7 +615,7 @@ class UiHelperTests(unittest.TestCase):
         self.assertEqual(bar.format(), "正在连接下载源…")
 
         page.set_update_progress(100, 100, active=False)
-        self.assertEqual(bar.value(), 100)
+        self.assertTrue(page.progress_box.isHidden(), "下载结束后隐藏进度条")
         self.assertTrue(page.cancel_update_button.isHidden(), "下载结束后不再显示取消按钮")
 
         page.set_update_progress(0, 0, active=False)

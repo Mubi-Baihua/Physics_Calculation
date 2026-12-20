@@ -586,6 +586,112 @@ def test_app_reuses_existing_update_installer_if_flet_available() -> None:
         check(app2._downloaded_update == str(existing), "下载后的路径")
 
 
+def test_app_mobile_progress_and_cancel_if_flet_available() -> None:
+    """手机端：无下载时隐藏进度条/取消按钮；下载中可取消并清理临时文件。"""
+    try:
+        import asyncio
+        import threading
+        from unittest.mock import patch
+
+        import flet as ft  # noqa: F401
+    except ImportError:
+        print("  skip test_app_mobile_progress_and_cancel_if_flet_available（未安装 flet）")
+        return
+
+    from physics_calc.core import updater
+    from physics_calc.core.updater import ReleaseAsset, ReleaseInfo, UpdateError
+    from physics_calc.mobile.app import MobileApp
+
+    class FakePage:
+        height = 800
+        width = 400
+
+        def __init__(self) -> None:
+            self.tasks: list[tuple] = []
+            self.dialogs: list = []
+
+        def update(self, *controls) -> None:
+            pass
+
+        def run_task(self, handler, *args, **kwargs):
+            self.tasks.append((handler, args, kwargs))
+
+        def show_dialog(self, dialog) -> None:
+            self.dialogs.append(dialog)
+
+        def pop_dialog(self) -> None:
+            if self.dialogs:
+                self.dialogs.pop()
+
+    page = FakePage()
+    app = MobileApp(page)
+    app._build_settings_view()
+
+    check(app._update_progress_box.visible is False, "没有下载时不显示进度条")
+    check(app._update_cancel_button.visible is False, "没有下载时不显示取消按钮")
+    app._downloaded_update = "already.apk"
+    app._sync_update_progress(update_page=False)
+    check(
+        app._update_progress_box.visible is False,
+        "已有安装包但没有在下载时不显示进度条",
+    )
+    check(app._update_cancel_button.visible is False, "没有在下载时不显示取消按钮")
+    app._downloaded_update = None
+
+    # 下载中：进度条右边出现取消按钮，点击后进入取消中状态
+    app._update_busy = True
+    app._dl_done = 1
+    app._dl_total = 4
+    app._update_cancel = threading.Event()
+    app._sync_update_progress(update_page=False)
+    check(app._update_progress_box.visible is True, "下载中显示进度条")
+    check(app._update_cancel_button.visible is True, "下载中显示取消按钮")
+    check(app._update_cancel_text.value == "取消下载", "取消按钮文案")
+    app._on_cancel_update_click()
+    check(app._update_cancel.is_set(), "点击取消后设置取消事件")
+    check(app._update_cancelling is True, "进入取消中状态")
+    check(app._update_cancel_button.disabled is True, "取消按钮置灰")
+    check(app._update_cancel_text.value == "取消中…", "取消中按钮文案")
+    check("正在取消下载" in app._update_message, "顶部提示正在取消")
+
+    # 取消后隐藏进度条，下次下载恢复按钮状态
+    app._update_busy = False
+    app._update_cancelling = False
+    app._update_cancel = None
+    app._sync_update_progress(update_page=False)
+    check(app._update_progress_box.visible is False, "取消后隐藏进度条")
+    check(app._update_cancel_button.visible is False, "取消后隐藏取消按钮")
+    check(app._update_cancel_button.disabled is False, "下次下载前取消按钮恢复可用")
+    check(app._update_cancel_text.value == "取消下载", "取消按钮文案恢复")
+
+    # 下载任务把取消事件传给 updater，取消后不弹错误也不保留半成品
+    name = "Physics Calculation 1.0.2651.9 setup.exe"
+    asset = ReleaseAsset(name, "https://example.com/setup.exe", 4)
+    update = ReleaseInfo("1.0.2651.9", "v1.0.2651.9", "", "", "", "", (asset,))
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        page2 = FakePage()
+        app2 = MobileApp(page2)
+        app2._build_settings_view()
+        app2._platform_for_asset = lambda: "windows"
+        app2._update_dest_dir = lambda: folder
+
+        def fake_download(url, dest, **kwargs):
+            cancel = kwargs.get("cancel")
+            check(cancel is not None, "手机端下载把取消事件传给 updater")
+            cancel.set()
+            raise UpdateError("已取消下载")
+
+        with patch.object(updater, "download_file", side_effect=fake_download):
+            asyncio.run(app2._download_update_task(update))
+        check(not app2._update_busy, "取消后退出下载状态")
+        check(app2._downloaded_update is None, "取消后不当作已下载")
+        check(app2._dl_done == 0 and app2._dl_total == 0, "取消后清零进度")
+        check(app2._update_message == "已取消下载更新。", f"取消提示：{app2._update_message}")
+        check(app2._update_progress_box.visible is False, "取消后设置页不显示进度条")
+        check(len(page2.dialogs) == 0, "取消后不弹安装确认")
+
+
 def main() -> int:
     for function in (
         test_normalize_name,
@@ -596,6 +702,7 @@ def main() -> int:
         test_variable_persistence,
         test_app_cursor_insertion_if_flet_available,
         test_app_reuses_existing_update_installer_if_flet_available,
+        test_app_mobile_progress_and_cancel_if_flet_available,
         test_formula_and_unit_tables,
         test_json_editing,
     ):

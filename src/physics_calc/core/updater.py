@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import queue
 import re
 import sys
 import threading
@@ -20,8 +19,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -32,6 +32,8 @@ API_TIMEOUT = 12.0
 PROBE_TIMEOUT = 8.0
 READ_TIMEOUT = 20.0
 CHUNK_MIN = 256 * 1024
+#: 分片尾部重新分配的最小粒度：空闲线程从慢线程剩余区间里切走一半
+STEAL_MIN = 64 * 1024
 
 #: GitHub 下载加速镜像（前缀 + 原始 GitHub URL）。官方地址始终排在最前，
 #: 镜像只是额外尝试；探测失败或被限流的会自动跳过。
@@ -293,6 +295,33 @@ class _Source:
     ranges: bool
 
 
+@dataclass(eq=False)
+class _RangeTask:
+    """一个待下载/正在下载的字节区间；``end`` 会在运行中被偷尾线程缩短。"""
+
+    start: int
+    end: int
+    pos: int = 0
+
+    def __post_init__(self) -> None:
+        self.pos = self.start
+
+
+def _split_for_steal(task: _RangeTask) -> _RangeTask | None:
+    """从任务尚未处理的尾部切一半给空闲线程；剩余不足最小粒度时返回 None。
+
+    调用方需持有下载锁。切走的是 ``task.pos`` 之后的尾部，本线程已预留的
+    区间不会被覆盖，也不会出现空洞。
+    """
+    remaining = task.end - task.pos + 1
+    if remaining < STEAL_MIN * 2:
+        return None
+    mid = task.pos + remaining // 2
+    tail = _RangeTask(mid, task.end)
+    task.end = mid - 1
+    return tail
+
+
 def _parse_content_range(value: str | None) -> tuple[int, int, int] | None:
     """解析 ``bytes 0-0/12345`` → (total, start, end)。"""
     if not value:
@@ -381,35 +410,65 @@ def _download_stream(
         raise UpdateError(f"下载不完整：{done}/{source.size} 字节")
 
 
-def _download_range(
+def _download_task_range(
     source: _Source,
-    start: int,
-    end: int,
+    task: _RangeTask,
     path: Path,
     cancel: threading.Event | None,
+    lock: threading.Lock,
+    on_written: Callable[[int], None],
 ) -> None:
-    """从指定源下载一个字节区间并写入临时文件对应位置。"""
+    """从指定源下载任务当前未完成的区间并写入临时文件对应位置。
+
+    每次读取前在锁内预留一小块，被空闲线程切走的尾部不会与本线程重叠；
+    中途断流时已经写入的进度保留在 ``task.pos``，下次重试从断点续传。
+    """
+    with lock:
+        start = task.pos
+        end = task.end
+    if start > end:
+        return
     request = urllib.request.Request(
         source.url,
         headers=_headers({"Range": f"bytes={start}-{end}"}),
     )
-    expected = end - start + 1
-    with urllib.request.urlopen(request, timeout=READ_TIMEOUT) as response, open(path, "r+b") as fp:
+    with urllib.request.urlopen(request, timeout=READ_TIMEOUT) as response:
         status = getattr(response, "status", 200)
         if status != 206:
             raise UpdateError("源不支持分片下载")
-        fp.seek(start)
-        remaining = expected
-        while remaining > 0:
-            if cancel is not None and cancel.is_set():
-                raise UpdateError("已取消下载")
-            block = response.read(min(128 * 1024, remaining))
-            if not block:
-                break
-            fp.write(block)
-            remaining -= len(block)
-        if remaining != 0:
-            raise UpdateError(f"分片不完整：缺少 {remaining} 字节")
+        with open(path, "r+b") as fp:
+            fp.seek(start)
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise UpdateError("已取消下载")
+                with lock:
+                    remaining = task.end - task.pos + 1
+                    if remaining <= 0:
+                        return
+                    read_start = task.pos
+                    want = min(128 * 1024, remaining)
+                    task.pos += want
+                try:
+                    block = response.read(want)
+                except Exception:
+                    with lock:
+                        task.pos = read_start
+                    raise
+                if not block:
+                    with lock:
+                        task.pos = read_start
+                    break
+                fp.write(block)
+                got = len(block)
+                if got < want:
+                    with lock:
+                        task.pos = read_start + got
+                    on_written(got)
+                    break
+                on_written(got)
+            with lock:
+                if task.pos <= task.end:
+                    raise UpdateError(f"分片不完整：缺少 {task.end - task.pos + 1} 字节")
 
 
 def download_file(
@@ -448,7 +507,11 @@ def download_file(
     if progress is not None:
         progress(0, 0)
 
+    if cancel is not None and cancel.is_set():
+        raise UpdateError("已取消下载")
     sources = _probe_all(candidates, probe_timeout)
+    if cancel is not None and cancel.is_set():
+        raise UpdateError("已取消下载")
     if not sources:
         raise UpdateError("所有下载源都无法连接，请检查网络后重试")
 
@@ -481,84 +544,125 @@ def download_file(
     with open(tmp, "wb") as fp:
         fp.truncate(total)
 
-    # 分片：每片至少 256KB，片数略多于线程数便于负载均衡
+    # 初始分片：每片至少 256KB、片数约为线程数的 4 倍；空闲线程会从慢线程
+    # 剩余区间尾部切走一半继续下载（_split_for_steal），避免收尾阶段只剩少数线程在跑。
     max_threads = max(1, min(int(threads), 16))
-    piece_count = max_threads * 2
+    piece_count = max_threads * 4
     ideal = max(CHUNK_MIN, (total + piece_count - 1) // piece_count)
-    chunks: queue.Queue[tuple[int, int]] = queue.Queue()
+    pending: deque[_RangeTask] = deque()
     offset = 0
     while offset < total:
         end = min(total - 1, offset + ideal - 1)
-        chunks.put((offset, end))
+        pending.append(_RangeTask(offset, end))
         offset = end + 1
-    chunk_total = chunks.qsize()
 
     lock = threading.Lock()
     done_bytes = 0
     failures: list[str] = []
+    active: list[_RangeTask] = []
+    last_emit = 0.0
+
+    if progress is not None:
+        progress(0, total)
 
     def report(delta: int) -> None:
-        nonlocal done_bytes
+        nonlocal done_bytes, last_emit
         with lock:
             done_bytes += delta
             snapshot = done_bytes
-        if progress is not None:
+            now = time.monotonic()
+            emit = progress is not None and (
+                snapshot >= total or now - last_emit >= 0.08
+            )
+            if emit:
+                last_emit = now
+        if emit:
             progress(min(snapshot, total), total)
 
+    def claim_task() -> _RangeTask | None:
+        """领取一个待下载任务；队列空了就从最慢任务的尾部切一半来帮忙。"""
+        with lock:
+            if pending:
+                task = pending.popleft()
+                active.append(task)
+                return task
+            if not active:
+                return None
+            largest = max(active, key=lambda item: item.end - item.pos)
+            tail = _split_for_steal(largest)
+            if tail is None:
+                return None
+            active.append(tail)
+            return tail
+
+    def run_task(task: _RangeTask, worker_index: int) -> None:
+        offset_index = (worker_index + task.start // CHUNK_MIN) % len(sources_ranges)
+        ordered = (
+            sources_ranges[offset_index:] + sources_ranges[:offset_index]
+        )
+        max_attempts = max(2, len(ordered)) * 2
+        attempts = 0
+        last_error = ""
+        while True:
+            with lock:
+                if task.pos > task.end:
+                    return
+                if failures:
+                    return
+            if cancel is not None and cancel.is_set():
+                raise UpdateError("已取消下载")
+            source = ordered[attempts % len(ordered)]
+            try:
+                _download_task_range(source, task, tmp, cancel, lock, report)
+                return
+            except UpdateError as exc:
+                if str(exc) == "已取消下载":
+                    raise
+                last_error = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                last_error = str(exc)
+            attempts += 1
+            if attempts >= max_attempts:
+                raise UpdateError(last_error or "下载失败")
+            if attempts % len(ordered) == 0:
+                time.sleep(0.2)
+
     def worker(worker_index: int) -> None:
-        nonlocal done_bytes
         while True:
             if cancel is not None and cancel.is_set():
                 return
-            if failures:
+            with lock:
+                if failures:
+                    return
+            task = claim_task()
+            if task is None:
                 return
             try:
-                start, end = chunks.get_nowait()
-            except queue.Empty:
-                return
-            expected = end - start + 1
-            # 每个分片从不同源开始轮换，充分利用官方 + 镜像的带宽
-            ordered = (
-                sources_ranges[worker_index % len(sources_ranges):]
-                + sources_ranges[: worker_index % len(sources_ranges)]
-            )
-            last_error = ""
-            for attempt in range(2):
-                for source in ordered:
-                    if cancel is not None and cancel.is_set():
-                        return
-                    try:
-                        _download_range(source, start, end, tmp, cancel)
-                        report(expected)
-                        last_error = ""
-                        break
-                    except UpdateError as exc:
-                        if str(exc) == "已取消下载":
-                            return
-                        last_error = str(exc)
-                    except Exception as exc:  # noqa: BLE001
-                        last_error = str(exc)
-                if not last_error:
-                    break
-                if attempt == 0:
-                    time.sleep(0.2)
-            if last_error:
+                run_task(task, worker_index)
+            except UpdateError as exc:
+                if str(exc) == "已取消下载":
+                    return
                 with lock:
-                    failures.append(last_error)
+                    failures.append(str(exc))
                 return
+            except Exception as exc:  # noqa: BLE001
+                with lock:
+                    failures.append(str(exc))
+                return
+            finally:
+                with lock:
+                    if task in active:
+                        active.remove(task)
 
-    try:
-        workers = []
-        for index in range(min(max_threads, chunk_total)):
-            thread = threading.Thread(
-                target=worker, args=(index,), name=f"update-dl-{index}", daemon=True
-            )
-            thread.start()
-            workers.append(thread)
-        for thread in workers:
-            thread.join()
-    finally:
-        pass
+    workers = []
+    for index in range(max_threads):
+        thread = threading.Thread(
+            target=worker, args=(index,), name=f"update-dl-{index}", daemon=True
+        )
+        thread.start()
+        workers.append(thread)
+    for thread in workers:
+        thread.join()
 
     if cancel is not None and cancel.is_set():
         _cleanup(tmp)
@@ -569,6 +673,8 @@ def download_file(
     if done_bytes != total or tmp.stat().st_size != total:
         _cleanup(tmp)
         raise UpdateError("下载不完整，请重试")
+    if progress is not None:
+        progress(total, total)
     os.replace(tmp, dest_path)
     return dest_path
 

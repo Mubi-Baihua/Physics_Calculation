@@ -36,8 +36,8 @@ ACCENT = "#2F6FED"        # HamLog 主色
 ACCENT_HOVER = "#2A63D4"
 ACCENT_PRESSED = "#2356BA"
 ACCENT_SOFT = "#E6EEFD"   # 选中历史卡片的淡蓝底
-SEL = "#2F6FED"           # 列表 / 表格选中行：蓝底白字（同 HamLog Highlight）
-SEL_TEXT = "#FFFFFF"
+SEL = ACCENT_SOFT         # 列表 / 表格选中行：淡蓝底深色字，不刺眼
+SEL_TEXT = TEXT
 LINK = "#0066CC"          # HamLog 浅色 Link 角色
 ALT = "#F7F7F7"
 WARN = "#C0392B"          # HamLog 浅色警告红
@@ -158,8 +158,8 @@ QLineEdit, QComboBox {{
     border-radius: {RADIUS}px;
     padding: 4px 7px;
     min-height: 18px;
-    selection-background-color: {ACCENT};
-    selection-color: #FFFFFF;
+    selection-background-color: {SEL};
+    selection-color: {SEL_TEXT};
 }}
 QLineEdit:hover, QComboBox:hover {{
     border-color: {BORDER_STRONG};

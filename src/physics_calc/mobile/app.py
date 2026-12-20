@@ -222,7 +222,11 @@ class MobileApp:
         self._update_hint: ft.Text | None = None
         self._update_progress_bar: ft.ProgressBar | None = None
         self._update_progress_text: ft.Text | None = None
+        self._update_cancel_button: ft.TextButton | None = None
+        self._update_cancel_text: ft.Text | None = None
         self._update_progress_box: ft.Control | None = None
+        self._update_cancel: threading.Event | None = None
+        self._update_cancelling = False
         self._update_busy = False
         self._pending_update: ReleaseInfo | None = None
         self._downloaded_update: str | None = None
@@ -2448,16 +2452,38 @@ class MobileApp:
             border_radius=3,
             color=ft.Colors.PRIMARY,
             bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            expand=True,
         )
         self._update_progress_text = ft.Text(
             "", size=12, color=ft.Colors.ON_SURFACE_VARIANT
+        )
+        self._update_cancel_text = ft.Text("取消下载", size=12)
+        self._update_cancel_button = ft.OutlinedButton(
+            content=self._update_cancel_text,
+            height=32,
+            visible=False,
+            on_click=self._on_cancel_update_click,
+            style=ft.ButtonStyle(
+                shape=ft.RoundedRectangleBorder(radius=8),
+                padding=ft.Padding.symmetric(horizontal=10, vertical=0),
+            ),
         )
         self._update_progress_box = ft.Container(
             visible=False,
             content=ft.Column(
                 spacing=4,
                 tight=True,
-                controls=[self._update_progress_bar, self._update_progress_text],
+                controls=[
+                    ft.Row(
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            self._update_progress_bar,
+                            self._update_cancel_button,
+                        ],
+                    ),
+                    self._update_progress_text,
+                ],
             ),
         )
         auto_switch = ft.Switch(
@@ -2625,18 +2651,32 @@ class MobileApp:
             pass
 
     def _sync_update_progress(self, *, update_page: bool = True) -> None:
-        """把下载进度同步到设置页的进度条（仅设置页可见）。"""
+        """把下载进度同步到设置页：只有正在下载时才显示进度条和取消按钮。"""
         if self._update_progress_box is None:
             return
-        active = self._update_busy or self._downloaded_update is not None
+        active = self._update_busy
         self._update_progress_box.visible = active
+        cancel_button = self._update_cancel_button
+        cancel_text = self._update_cancel_text
         if not active:
+            if cancel_button is not None:
+                cancel_button.visible = False
+                cancel_button.disabled = False
+            if cancel_text is not None:
+                cancel_text.value = "取消下载"
             if update_page:
                 self.page.update()
             return
+        if cancel_button is not None:
+            cancel_button.visible = True
+            cancel_button.disabled = self._update_cancelling
+        if cancel_text is not None:
+            cancel_text.value = "取消中…" if self._update_cancelling else "取消下载"
         bar = self._update_progress_bar
         text = self._update_progress_text
         if bar is None or text is None:
+            if update_page:
+                self.page.update()
             return
         if self._dl_total > 0:
             percent = max(0, min(100, int(self._dl_done * 100 / self._dl_total)))
@@ -2645,14 +2685,26 @@ class MobileApp:
                 f"已下载 {self._dl_done / 1048576:.1f} MB / 共 "
                 f"{self._dl_total / 1048576:.1f} MB（{percent}%）"
             )
-        elif self._update_busy:
-            bar.value = None  # 还在探测下载源：不确定进度动画
-            text.value = "正在连接下载源…"
         else:
-            bar.value = 1.0
-            text.value = "下载完成"
+            bar.value = None  # 还在探测下载源：不确定进度动画
+            text.value = (
+                "正在取消下载…" if self._update_cancelling else "正在连接下载源…"
+            )
         if update_page:
             self.page.update()
+
+    def _on_cancel_update_click(self, _event=None) -> None:
+        """取消手机端当前下载：后台线程检测到后停止并清理临时文件。"""
+        cancel = self._update_cancel
+        if not self._update_busy or cancel is None or cancel.is_set():
+            return
+        cancel.set()
+        self._update_cancelling = True
+        self._update_message = "正在取消下载…"
+        if self._update_hint is not None:
+            self._update_hint.value = self._update_message
+            self._update_hint.visible = True
+        self._sync_update_progress()
 
     def _show_update_available_dialog(self, update: ReleaseInfo) -> None:
         notes = update.notes.strip() or (
@@ -2764,6 +2816,9 @@ class MobileApp:
             self._show_install_dialog(update, reused=True)
             return
         self._update_busy = True
+        self._update_cancelling = False
+        cancel = threading.Event()
+        self._update_cancel = cancel
         self._downloaded_update = None
         self._dl_done = 0
         self._dl_total = asset.size or 0
@@ -2785,6 +2840,7 @@ class MobileApp:
                     dest,
                     progress=on_progress,
                     threads=16,
+                    cancel=cancel,
                 )
             except UpdateError as exc:
                 result["error"] = str(exc)
@@ -2796,18 +2852,28 @@ class MobileApp:
         while thread.is_alive():
             self._dl_done = int(state["done"])
             self._dl_total = int(state["total"] or self._dl_total)
-            if self._dl_total > 0:
-                # 顶部只写「正在下载新版本 X…」，百分比与 MB 数在下方进度文字里
-                self._update_message = f"正在下载新版本 {update.version}…"
-                if self._update_hint is not None:
-                    self._update_hint.value = self._update_message
-                    self._update_hint.visible = True
+            if not self._update_cancelling:
+                if self._dl_total > 0:
+                    # 顶部只写「正在下载新版本 X…」，百分比与 MB 数在下方进度文字里
+                    self._update_message = f"正在下载新版本 {update.version}…"
+                    if self._update_hint is not None:
+                        self._update_hint.value = self._update_message
+                        self._update_hint.visible = True
             self._sync_update_progress()
             await asyncio.sleep(0.2)
         thread.join()
 
         self._update_busy = False
+        self._update_cancel = None
+        self._update_cancelling = False
         error = result.get("error")
+        cancelled = cancel.is_set() or str(error or "") == "已取消下载"
+        if cancelled:
+            self._downloaded_update = None
+            self._dl_done = self._dl_total = 0
+            self._set_update_message("已取消下载更新。")
+            self._sync_update_progress()
+            return
         if error or not result.get("path"):
             self._set_update_message(str(error or "下载失败"))
             self._sync_update_progress()

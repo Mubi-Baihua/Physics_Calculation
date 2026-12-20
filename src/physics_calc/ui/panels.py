@@ -1955,7 +1955,6 @@ class SettingsPage(QWidget):
         path.setObjectName("MonoPath")
         path.setWordWrap(True)
         path.setText(path.text().replace("\\", "\\\u200b").replace("/", "/\u200b"))
-        path.setToolTip("公式、单位、常量的 JSON 数据就放在这里")
         layout.addWidget(path)
 
         buttons_row = QHBoxLayout()
@@ -2074,12 +2073,13 @@ class SettingsPage(QWidget):
         self.update_hint.setVisible(bool(text))
 
     def set_update_progress(self, done: int, total: int, *, active: bool) -> None:
-        """设置页里的下载进度条：只在下载中/刚下载完时显示。"""
-        if not active and not total:
+        """设置页里的下载进度条：只在下载进行中显示，空闲/完成/取消后整行隐藏。"""
+        if not active:
             self.progress_box.hide()
+            self.cancel_update_button.hide()
             return
         self.progress_box.show()
-        self.cancel_update_button.setVisible(active)
+        self.cancel_update_button.show()
         if total > 0:
             percent = max(0, min(100, int(done * 100 / total)))
             self.update_progress.setRange(0, 100)

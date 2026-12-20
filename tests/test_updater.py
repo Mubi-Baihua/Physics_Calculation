@@ -297,6 +297,67 @@ def test_multithread_download() -> None:
         server.server_close()
 
 
+def test_range_task_reassignment() -> None:
+    """多线程下载的空闲线程可从慢任务尾部切走一半继续下。"""
+    task = updater._RangeTask(0, 1024 * 1024 - 1)
+    tail = updater._split_for_steal(task)
+    check(tail is not None, "大分片可切尾分配")
+    check(tail.start == task.end + 1, "切出的尾部紧接原任务剩余部分")
+    check(tail.pos == tail.start, "新任务从自己的起点开始")
+    check(tail.end == 1024 * 1024 - 1, "新任务覆盖原分片末尾")
+    check(task.end - task.pos + 1 >= updater.STEAL_MIN, "原任务保留至少一个最小分片")
+
+    progress_task = updater._RangeTask(0, 1024 * 1024 - 1)
+    progress_task.pos = 300 * 1024
+    tail2 = updater._split_for_steal(progress_task)
+    check(tail2 is not None and tail2.start > progress_task.pos, "只切尚未处理的部分")
+    check(tail2.start == progress_task.end + 1, "切分后区间首尾相接没有空洞")
+    check(progress_task.end + 1 == tail2.start, "原任务尾部缩短")
+
+    tiny = updater._RangeTask(0, updater.STEAL_MIN * 2 - 2)
+    check(updater._split_for_steal(tiny) is None, "不足最小粒度时不再切分")
+
+
+def test_download_cancel_cleans_partial_file() -> None:
+    payload = bytes(range(256)) * 8000  # 约 2 MB，保证取消时还在下载
+    handler = type("Handler", (_RangeHandler,), {"payload": payload})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{port}/app.apk"
+        cancel = threading.Event()
+
+        def on_progress(done: int, total: int) -> None:
+            if done > 0:
+                cancel.set()
+
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "app.apk"
+            try:
+                download_file(
+                    [url],
+                    dest,
+                    progress=on_progress,
+                    threads=4,
+                    mirrors=(),
+                    cancel=cancel,
+                    probe_timeout=3,
+                )
+                raise AssertionError("取消后应抛 UpdateError")
+            except UpdateError as exc:
+                check(str(exc) == "已取消下载", f"取消下载提示：{exc}")
+            check(not dest.exists(), "取消后不留下目标文件")
+            check(
+                not dest.with_name(dest.name + ".part").exists(),
+                "取消后清理 .part 临时文件",
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_installer_cleanup() -> None:
     """启动清理：只删当前渠道、版本 <= 当前版本的本程序安装包（含 .part 残留）。"""
     check(
@@ -423,6 +484,8 @@ def main() -> int:
         test_release_api,
         test_next_version,
         test_multithread_download,
+        test_range_task_reassignment,
+        test_download_cancel_cleans_partial_file,
         test_installer_cleanup,
         test_existing_installer_lookup,
     ):
