@@ -278,7 +278,7 @@ class MobileApp:
             pass
         bar = ft.SnackBar(
             content=ft.Text(message, size=13),
-            duration=ft.Duration(milliseconds=2600),
+            duration=ft.Duration(milliseconds=1200),
         )
         self._snackbar = bar
         self.page.show_dialog(bar)
@@ -605,27 +605,46 @@ class MobileApp:
         )
         self._input = ft.TextField(
             value="",
-            hint_text="输入算式，如 U=6V,R=4Ω",
+            expand=True,
+            hint_text="请输入算式",
             hint_style=ft.TextStyle(size=14, color=ft.Colors.ON_SURFACE_VARIANT),
             text_style=ft.TextStyle(font_family=MONO, size=15, color=ft.Colors.ON_SURFACE),
+            text_align=ft.TextAlign.RIGHT,
+            text_vertical_align=ft.VerticalAlignment.CENTER,
             filled=True,
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
             border=ft.InputBorder.NONE,
             border_radius=10,
             content_padding=ft.Padding.symmetric(horizontal=12, vertical=12),
-            autocorrect=False,
-            enable_suggestions=False,
+            # 不关闭 autocorrect / enable_suggestions：Flutter 会把两者都关闭的
+            # 普通文本框降级成 visiblePassword，小米等系统据此强制调起安全键盘。
+            # URL 键盘为系统默认输入法的英文布局，可手动切到数字/符号。
+            keyboard_type=ft.KeyboardType.URL,
             capitalization=ft.TextCapitalization.NONE,
             on_change=self._on_input_change,
             on_submit=self._on_submit_click,
             on_focus=self._on_input_focus,
+        )
+        self._clear_button = ft.IconButton(
+            icon=ft.Icons.CLEAR_ALL,
+            icon_size=20,
+            tooltip="清空",
+            width=44,
+            height=44,
+            padding=0,
+            on_click=self._clear_input,
+        )
+        input_row = ft.Row(
+            spacing=4,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[self._input, self._clear_button],
         )
         self._input_block = ft.Container(
             padding=ft.Padding.only(left=8, right=8, top=6, bottom=8),
             content=ft.Column(
                 spacing=6,
                 tight=True,
-                controls=[self._preview, self._choice_host, keypad, buttons, self._input],
+                controls=[self._preview, self._choice_host, keypad, buttons, input_row],
             ),
         )
 
@@ -640,6 +659,15 @@ class MobileApp:
         pass
 
     def _on_input_change(self, _event) -> None:
+        self._reset_input_choices()
+        self._refresh_preview()
+        # 只刷新预览与选项，不回写输入框本身；整页更新会把 value 再下发一次，
+        # 让光标在部分输入法下跳回开头。
+        self.page.update(self._preview, self._choice_host)
+
+    def _clear_input(self, _event=None) -> None:
+        self._input.value = ""
+        self._input.selection = ft.TextSelection(base_offset=0, extent_offset=0)
         self._reset_input_choices()
         self._refresh_preview()
         self.page.update()
@@ -794,63 +822,95 @@ class MobileApp:
         if not rows:
             self._show_placeholder("暂无结果", error=False)
             return
-        data_rows: list[ft.DataRow] = []
+
+        def cell(
+            text: str,
+            *,
+            flex: int,
+            align=ft.TextAlign.LEFT,
+            color=None,
+            mono: bool = False,
+            size: int = 13,
+            vertical: int = 7,
+        ) -> ft.Control:
+            return ft.Container(
+                expand=flex,
+                padding=ft.Padding.symmetric(horizontal=4, vertical=vertical),
+                alignment=ft.Alignment.CENTER_RIGHT
+                if align == ft.TextAlign.RIGHT
+                else ft.Alignment.CENTER_LEFT,
+                content=ft.Text(
+                    text,
+                    size=size,
+                    color=color,
+                    font_family=MONO if mono else None,
+                    text_align=align,
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                ),
+            )
+
+        def header(text: str, flex: int, align=ft.TextAlign.LEFT) -> ft.Control:
+            return ft.Container(
+                expand=flex,
+                padding=ft.Padding.symmetric(horizontal=4, vertical=5),
+                alignment=ft.Alignment.CENTER_RIGHT
+                if align == ft.TextAlign.RIGHT
+                else ft.Alignment.CENTER_LEFT,
+                content=ft.Text(
+                    text,
+                    size=12,
+                    color=ft.Colors.ON_SURFACE_VARIANT,
+                    text_align=align,
+                    max_lines=1,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                ),
+            )
+
+        # 用可伸缩的列布局代替 DataTable：DataTable 宽度按内容收缩，会挤在左边。
+        controls: list[ft.Control] = [
+            ft.Row(
+                spacing=0,
+                controls=[
+                    header("量", 5),
+                    header("数值", 3, ft.TextAlign.RIGHT),
+                    header("分数", 3, ft.TextAlign.RIGHT),
+                    header("单位", 2),
+                    header("依据", 4),
+                ],
+            ),
+            self._divider(),
+        ]
         for row in rows:
             label = (
                 row.name
                 if (not row.symbol or row.name == row.symbol)
                 else f"{row.name}（{row.symbol}）"
             )
-            data_rows.append(
-                ft.DataRow(
-                    cells=[
-                        ft.DataCell(
-                            ft.Text(
-                                label,
-                                size=13,
-                                color=ft.Colors.PRIMARY if row.is_target else None,
-                            )
-                        ),
-                        ft.DataCell(
-                            ft.Text(
-                                row.decimal,
-                                size=13,
-                                font_family=MONO,
-                                text_align=ft.TextAlign.RIGHT,
-                            )
-                        ),
-                        ft.DataCell(
-                            ft.Text(
-                                row.fraction or "—",
-                                size=13,
-                                font_family=MONO,
-                                text_align=ft.TextAlign.RIGHT,
-                            )
-                        ),
-                        ft.DataCell(ft.Text(row.unit, size=13)),
-                        ft.DataCell(ft.Text(row.source, size=12)),
-                    ],
+            controls.append(
+                ft.Container(
+                    border_radius=6,
+                    ink=True,
                     on_long_press=lambda _event, r=row: self._open_row_menu(r),
+                    content=ft.Row(
+                        spacing=0,
+                        controls=[
+                            cell(
+                                label,
+                                flex=5,
+                                color=ft.Colors.PRIMARY if row.is_target else None,
+                            ),
+                            cell(row.decimal, flex=3, align=ft.TextAlign.RIGHT, mono=True),
+                            cell(row.fraction or "—", flex=3, align=ft.TextAlign.RIGHT, mono=True),
+                            cell(row.unit, flex=2),
+                            cell(row.source, flex=4, size=12),
+                        ],
+                    ),
                 )
             )
-        table = ft.DataTable(
-            columns=[
-                ft.DataColumn(label=ft.Text("量", size=12)),
-                ft.DataColumn(label=ft.Text("数值", size=12), numeric=True),
-                ft.DataColumn(label=ft.Text("分数", size=12), numeric=True),
-                ft.DataColumn(label=ft.Text("单位", size=12)),
-                ft.DataColumn(label=ft.Text("依据", size=12)),
-            ],
-            rows=data_rows,
-            heading_row_height=36,
-            data_row_min_height=38,
-            data_row_max_height=56,
-            column_spacing=14,
-            horizontal_margin=6,
-            divider_thickness=0.4,
-        )
+            controls.append(self._divider())
         self._results_view.alignment = ft.MainAxisAlignment.START
-        self._results_view.controls = [ft.Row(scroll=ft.ScrollMode.AUTO, controls=[table])]
+        self._results_view.controls = controls
 
     def _render_formula_choices(self, choices: dict, picks: dict) -> None:
         controls: list[ft.Control] = []
@@ -971,6 +1031,8 @@ class MobileApp:
             counter="",
             text_style=ft.TextStyle(font_family=MONO, size=15),
             border_radius=10,
+            keyboard_type=ft.KeyboardType.EMAIL,
+            capitalization=ft.TextCapitalization.NONE,
             autofocus=True,
         )
         error_text = ft.Text("", size=12, color=ft.Colors.ERROR, visible=False)
@@ -1201,6 +1263,8 @@ class MobileApp:
             border_radius=8,
             max_length=1,
             counter="",
+            keyboard_type=ft.KeyboardType.EMAIL,
+            capitalization=ft.TextCapitalization.NONE,
             on_change=self._on_letter_change,
         )
         self._var_value = ft.TextField(
@@ -1213,7 +1277,7 @@ class MobileApp:
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
             border=ft.InputBorder.NONE,
             border_radius=8,
-            keyboard_type=ft.KeyboardType.TEXT,
+            keyboard_type=ft.KeyboardType.NUMBER,
             on_submit=self._on_add_variable,
         )
         self._var_unit = ft.TextField(
@@ -1226,6 +1290,7 @@ class MobileApp:
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
             border=ft.InputBorder.NONE,
             border_radius=8,
+            keyboard_type=ft.KeyboardType.URL,
             on_submit=self._on_add_variable,
         )
         add_button = ft.FilledTonalButton(
@@ -1472,7 +1537,7 @@ class MobileApp:
             text_style=ft.TextStyle(font_family=MONO, size=15),
             border_radius=10,
             autofocus=True,
-            keyboard_type=ft.KeyboardType.TEXT,
+            keyboard_type=ft.KeyboardType.NUMBER,
         )
         error_text = ft.Text("", size=12, color=ft.Colors.ERROR, visible=False)
 
@@ -1523,13 +1588,12 @@ class MobileApp:
             prefix_icon=ft.Icons.SEARCH,
             dense=True,
             text_size=14,
-            content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            text_vertical_align=ft.VerticalAlignment.CENTER,
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=12),
             filled=True,
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
             border=ft.InputBorder.NONE,
             border_radius=10,
-            autocorrect=False,
-            enable_suggestions=False,
             on_change=self._on_formula_search,
         )
         self._formula_list = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=2, tight=False)
@@ -1561,7 +1625,8 @@ class MobileApp:
 
     def _on_formula_search(self, _event) -> None:
         self._render_formulas()
-        self.page.update()
+        # 只刷新列表，避免把输入框值回写导致光标跳到开头
+        self.page.update(self._formula_list)
 
     def _render_formulas(self) -> None:
         keyword = (self._formula_search.value or "").strip()
@@ -1700,8 +1765,8 @@ class MobileApp:
             dense=True,
             text_size=14,
             text_style=ft.TextStyle(font_family=MONO, size=14),
-            autocorrect=False,
-            enable_suggestions=False,
+            keyboard_type=ft.KeyboardType.URL,
+            capitalization=ft.TextCapitalization.NONE,
         )
         note_field = ft.TextField(
             hint_text="备注（可选）",
@@ -1783,13 +1848,14 @@ class MobileApp:
     def _build_unit_page(self) -> None:
         self._dim_dropdown = ft.Dropdown(
             dense=True,
-            text_size=13,
-            text_style=ft.TextStyle(size=13, weight=ft.FontWeight.NORMAL),
+            height=44,
+            text_size=14,
+            text_style=ft.TextStyle(size=14, weight=ft.FontWeight.NORMAL),
             border_radius=10,
             filled=True,
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
             border=ft.InputBorder.NONE,
-            content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=10),
             expand=3,
             options=[],
             on_select=self._on_dimension_change,
@@ -1797,25 +1863,30 @@ class MobileApp:
         self._unit_value_field = ft.TextField(
             value="1",
             width=78,
+            height=44,
             dense=True,
             text_size=14,
             text_style=ft.TextStyle(font_family=MONO, size=14),
+            text_align=ft.TextAlign.RIGHT,
+            text_vertical_align=ft.VerticalAlignment.CENTER,
             content_padding=ft.Padding.symmetric(horizontal=10, vertical=10),
             filled=True,
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
             border=ft.InputBorder.NONE,
             border_radius=10,
+            keyboard_type=ft.KeyboardType.NUMBER,
             on_change=self._on_unit_value_change,
         )
         self._unit_dropdown = ft.Dropdown(
             dense=True,
-            text_size=13,
-            text_style=ft.TextStyle(size=13, weight=ft.FontWeight.NORMAL),
+            height=44,
+            text_size=14,
+            text_style=ft.TextStyle(size=14, weight=ft.FontWeight.NORMAL),
             border_radius=10,
             filled=True,
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
             border=ft.InputBorder.NONE,
-            content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            content_padding=ft.Padding.symmetric(horizontal=10, vertical=10),
             expand=2,
             options=[],
             on_select=self._on_unit_change,
@@ -1886,7 +1957,7 @@ class MobileApp:
 
     def _on_unit_value_change(self, _event) -> None:
         self._render_units()
-        self.page.update()
+        self.page.update(self._unit_list)
 
     def _render_units(self) -> None:
         rows = self.controller.unit_rows(
@@ -2037,6 +2108,8 @@ class MobileApp:
             dense=True,
             text_size=14,
             text_style=ft.TextStyle(font_family=MONO, size=14),
+            keyboard_type=ft.KeyboardType.URL,
+            capitalization=ft.TextCapitalization.NONE,
         )
         dims = self.controller.dimension_items()
         default_name = self.controller.dimension_name(self._unit_dim) if self._unit_dim else (dims[0][1] if dims else "")
@@ -2057,6 +2130,7 @@ class MobileApp:
             dense=True,
             text_size=14,
             text_style=ft.TextStyle(font_family=MONO, size=14),
+            keyboard_type=ft.KeyboardType.NUMBER,
         )
         tip_text = ft.Text("", size=13)
         error_text = ft.Text("", size=12, color=ft.Colors.ERROR, visible=False)
@@ -2427,8 +2501,6 @@ class MobileApp:
             fill_color=ft.Colors.SURFACE_CONTAINER_LOW,
             border_radius=10,
             content_padding=ft.Padding.all(12),
-            autocorrect=False,
-            enable_suggestions=False,
             capitalization=ft.TextCapitalization.NONE,
             keyboard_type=ft.KeyboardType.MULTILINE,
             on_change=self._on_editor_change,
