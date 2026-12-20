@@ -1959,7 +1959,7 @@ class SettingsPage(QWidget):
         for text, signal in (
             ("打开目录", self.openDirRequested),
             ("重新加载", self.reloadRequested),
-            ("用内置数据覆盖", self.resetRequested),
+            ("恢复默认数据", self.resetRequested),
         ):
             # 手机上进不了系统文件管理器，「打开目录」没有意义
             if text == "打开目录" and not show_open_dir:

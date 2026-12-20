@@ -1296,7 +1296,7 @@ class MainWindow(QMainWindow):
 
     def reset_data(self) -> None:
         answer = QMessageBox.question(
-            self, "使用内置数据覆盖", "用内置数据覆盖当前数据？界面修改将丢失。"
+            self, "恢复默认数据", "恢复默认数据？界面修改将丢失。"
         )
         if answer != QMessageBox.Yes:
             return
@@ -1311,7 +1311,7 @@ class MainWindow(QMainWindow):
         if self.mobile:
             self._fit_mobile_tables()
         self._refresh_assignments()
-        self.statusBar().showMessage("已使用内置数据覆盖。", 5000)
+        self.statusBar().showMessage("已恢复默认数据。", 5000)
 
     def edit_mobile_json(self, name: str) -> None:
         if name not in storage.FILES:

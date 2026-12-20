@@ -165,7 +165,7 @@ def test_variables_and_constants() -> None:
     check(not controller.edit_constant("g", "0")[0], "常量必须大于 0")
     check(not controller.edit_constant("nope", "1")[0], "不存在的常量报错")
     controller.reset_data()
-    check(controller.constants()[0][2] == "10", "用内置数据覆盖恢复 g = 10")
+    check(controller.constants()[0][2] == "10", "恢复默认数据后 g = 10")
 
 
 def test_formula_and_unit_tables() -> None:
@@ -242,7 +242,7 @@ def test_json_editing() -> None:
     saved = json.loads((storage.user_dir() / "formulas.json").read_text(encoding="utf-8"))
     check(any(item["name"] == "自定义功率" for item in saved["formulas"]), "已写回磁盘")
     controller.reset_data()
-    check(controller.json_text("formulas")[0] == content, "用内置数据覆盖后恢复原文")
+    check(controller.json_text("formulas")[0] == content, "恢复默认数据后原文恢复")
 
 
 def main() -> int:

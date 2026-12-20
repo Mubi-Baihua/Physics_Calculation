@@ -624,10 +624,10 @@ class MobileApp:
             border=ft.InputBorder.NONE,
             border_radius=10,
             content_padding=ft.Padding.symmetric(horizontal=12, vertical=12),
+            # 数字键盘优先：进入算式输入时直接弹数字键盘，与变量页「数值」框一致。
             # 不关闭 autocorrect / enable_suggestions：Flutter 会把两者都关闭的
             # 普通文本框降级成 visiblePassword，小米等系统据此强制调起安全键盘。
-            # URL 键盘为系统默认输入法的英文布局，可手动切到数字/符号。
-            keyboard_type=ft.KeyboardType.URL,
+            keyboard_type=ft.KeyboardType.NUMBER,
             capitalization=ft.TextCapitalization.NONE,
             on_change=self._on_input_change,
             on_submit=self._on_submit_click,
@@ -678,6 +678,15 @@ class MobileApp:
         self._input.value = ""
         self._input.selection = ft.TextSelection(base_offset=0, extent_offset=0)
         self._reset_input_choices()
+        # 清空输入框时一并清空结果区，避免残留上一次的计算结果
+        self._rows = []
+        self._outcome = None
+        self._selected_history = None
+        self._render_formula_choices({}, {})
+        self._notes_text.value = ""
+        self._warnings_text.value = ""
+        self._warnings_text.visible = False
+        self._show_placeholder("暂无结果", error=False)
         self.page.update()
 
     def _cursor_position(self, text: str) -> int:
@@ -2443,7 +2452,7 @@ class MobileApp:
                             ),
                         ),
                         ft.OutlinedButton(
-                            content=ft.Text("用内置数据覆盖", size=13),
+                            content=ft.Text("恢复默认数据", size=13),
                             height=40,
                             expand=True,
                             on_click=self._on_reset_data,
@@ -2824,8 +2833,8 @@ class MobileApp:
             self.page.update()
 
         self._confirm(
-            "使用内置数据覆盖",
-            "用内置数据覆盖当前数据？界面修改将丢失。",
+            "恢复默认数据",
+            "恢复默认数据？界面修改将丢失。",
             do_reset,
             "覆盖",
         )

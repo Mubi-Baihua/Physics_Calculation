@@ -496,7 +496,7 @@ class MobileController:
             reload_library()
         except (LibraryError, storage.DataError) as exc:
             return False, str(exc)
-        return True, "已使用内置数据覆盖。"
+        return True, "已恢复默认数据。"
 
     # -- JSON 编辑 --------------------------------------------------------
     def json_text(self, name: str) -> tuple[str | None, str]:
