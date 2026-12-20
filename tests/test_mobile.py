@@ -156,6 +156,10 @@ def test_cursor_insertion() -> None:
     check(MobileController.normalize_selection("abcdef", 4, 1) == (1, 4), "选区归一化为升序")
     check(MobileController.normalize_selection("abcdef", None, None) == (6, 6), "空选区默认在末尾")
     check(MobileController.normalize_selection("", 3, -2) == (0, 0), "空文本选区归零")
+    check(MobileController.parse_selection(3, 3) == (3, 3), "选区偏移原样保留，不按旧文本截断")
+    check(MobileController.parse_selection(5, 2) == (2, 5), "选区偏移整理为升序")
+    check(MobileController.parse_selection(-1, None) == (0, 0), "选区偏移不保留负数")
+    check(MobileController.parse_selection(None, None) is None, "缺少选区偏移时视为无效")
 
 
 def test_variables_and_constants() -> None:
@@ -401,6 +405,23 @@ def test_app_cursor_insertion_if_flet_available() -> None:
     check(app._input.selection.base_offset == 2, "聚焦后光标仍位于插入符号之后")
     select(0, 3)
     check(app._input_selection == (0, 3), "同步完成后用户自己的选区照常记录")
+
+    # 输入时选区事件比新的 value 先到（Flutter 先触发 controller 监听）：
+    # 光标按新文本保留在末尾，不能按旧文本长度截断成前一位
+    app._input.value = "1+"
+    select(3, 3)
+    check(app._input_selection == (3, 3), "选区先于文本更新时保留真实光标")
+    app._input.value = "1+2"
+    app._insert_text("−")
+    check(app._input.value == "1+2−", f"文本更新后插在光标处：{app._input.value}")
+    check(app._input_selection == (4, 4), "插入后光标位于 − 之后")
+    run_last_task()
+
+    # 偏移真的超出文本时，仍在插入那一刻按最新文本钳制
+    app._input.value = "12"
+    select(99, 99)
+    app._insert_text("+")
+    check(app._input.value == "12+", f"越界选区按最新文本末尾插入：{app._input.value}")
 
 
 def test_formula_and_unit_tables() -> None:

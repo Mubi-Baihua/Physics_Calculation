@@ -701,9 +701,9 @@ class MobileApp:
         if selection is None:
             self._input_selection = None
             return
-        text = self._input.value or ""
-        self._input_selection = MobileController.normalize_selection(
-            text,
+        # 只按非负/升序整理，不按 self._input.value 截断：输入时选区事件可能
+        # 早于新的 value 到达，此时旧文本比光标短一位，截断会让后续插入偏到前面。
+        self._input_selection = MobileController.parse_selection(
             getattr(selection, "base_offset", None),
             getattr(selection, "extent_offset", None),
         )

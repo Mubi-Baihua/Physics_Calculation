@@ -309,6 +309,31 @@ class MobileController:
 
     # -- 输入框插入：光标位置 -------------------------------------------------
     @staticmethod
+    def parse_selection(
+        base: int | None, extent: int | None
+    ) -> tuple[int, int] | None:
+        """把 Flet 上报的选区偏移整理成升序的非负整数，不按当前文本长度截断。
+
+        Flutter 输入时 selection_change 事件可能比新的 value 先到服务端，
+        这时按旧文本长度截断会把光标卡在前一个位置（之后插入就落在前一个空里）；
+        越界偏移留到插入时由 normalize_selection 按最新文本钳制。
+        """
+        if base is None and extent is None:
+            return None
+
+        def offset(value, fallback: int) -> int:
+            if value is None:
+                return fallback
+            try:
+                return max(0, int(value))
+            except (TypeError, ValueError):
+                return fallback
+
+        start = offset(base, 0) if base is not None else offset(extent, 0)
+        end = offset(extent, start) if extent is not None else start
+        return (start, end) if start <= end else (end, start)
+
+    @staticmethod
     def normalize_selection(
         text: str, base: int | None, extent: int | None
     ) -> tuple[int, int]:
