@@ -264,8 +264,8 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 
 发布由 Actions 手动触发，先由工作流构建，再发布 GitHub Release：
 
-- **正式版**：`.github/workflows/release.yml`（Actions → Release → Run workflow）；
-- **Preview 版**：`.github/workflows/preview-release.yml`（Actions → Preview Release → Run workflow）。
+- **正式版**：`.github/workflows/release.yml`（Actions → Release → Run workflow）；手动触发时有布尔选项「同步发布 Preview 版本」（`sync_preview`，true / false，**默认 true**）：选 true 时在正式版生成版本号与标签后，同步并行调用 `preview-release.yml` 发布一份基于同一提交的 Preview 预发布；选 false 则只发布正式版；
+- **Preview 版**：`.github/workflows/preview-release.yml`（Actions → Preview Release → Run workflow；也可被 `release.yml` 以可复用工作流方式调用，并用 `ref` 指定检出引用）。
 
 两者流程一致：
 

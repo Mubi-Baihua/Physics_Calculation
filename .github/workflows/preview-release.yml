@@ -1,4 +1,4 @@
-# Preview 发布 Release（仅手动 Run workflow）：
+# Preview 发布 Release（仅手动 Run workflow，或被 release.yml 同步调用）：
 #   1. 按精确年月日时分（北京时间）生成 Preview 版本号，例如
 #      ``Preview 1.0.2612201418``（主.次取自当前 __version__），不写回运行分支、
 #      不提交 main；只通过 build.yml 的临时版本输入注入到本次构建的工作区；
@@ -6,14 +6,26 @@
 #   3. 复用 build.yml 的 preview 渠道打出独立标识 / 独立签名密钥的 Windows 安装包与
 #      Android APK，以 GitHub 预发布（tag 带 Preview 标记）发布；
 #   4. 带 Preview 的客户端只检查 Preview 标签，正式版忽略 Preview 标签。
+#   5. 作为可复用工作流被 release.yml 调用时，可用 ref 指定检出的 tag / 分支 / 提交
+#      （正式版传入刚打的 tag），未传时默认本次运行的提交。
 
 name: Preview Release
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: '检出的 tag / 分支 / 提交 SHA，留空则使用本次运行的提交'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: write
+
+# 可复用工作流内部拿到的 github.sha 是调用方（release.yml）触发时的提交，
+# 因此下面一律使用 prepare 检出的真实提交 outputs.commit，而不是 github.sha。
 
 concurrency:
   group: preview-release
@@ -30,11 +42,13 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - name: 检出全部代码与历史
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
 
       - name: 安装 Python
         uses: actions/setup-python@v5
@@ -49,9 +63,11 @@ jobs:
           base="${version#Preview}"
           base="${base# }"
           tag="Preview-v${base}"
-          echo "Preview 版本号：${version}（tag ${tag}，基于提交 ${GITHUB_SHA}）"
+          commit="$(git rev-parse HEAD)"
+          echo "Preview 版本号：${version}（tag ${tag}，基于提交 ${commit}）"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
           echo "VERSION=${version}" >> "$GITHUB_ENV"
           echo "TAG=${tag}" >> "$GITHUB_ENV"
           git status --short
@@ -106,7 +122,7 @@ jobs:
       target: both
       channel: preview
       version: ${{ needs.prepare.outputs.version }}
-      ref: ${{ github.sha }}
+      ref: ${{ needs.prepare.outputs.commit }}
 
   publish:
     name: 发布 GitHub Preview Release
@@ -137,7 +153,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
-          COMMIT: ${{ github.sha }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
           set -euo pipefail
           files=()

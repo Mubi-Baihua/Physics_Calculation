@@ -4,12 +4,19 @@
 #      写回 src/physics_calc/__init__.py 并提交、打 tag；
 #   2. 发布说明取自「上一次发布 tag 到本次提交」之间的全部 Git 提交与提交人；
 #   3. 复用 build.yml 打出 Windows 安装包与 Android APK，一起挂到 Release 上，
-#      客户端检查更新时从这里读取版本、更新说明与安装包。
+#      客户端检查更新时从这里读取版本、更新说明与安装包；
+#   4. 手动触发时可选择是否同步发布 Preview 版本（默认 true）：打开时并行调用
+#      preview-release.yml，按同一个提交打包并发布 Preview 预发布。
 
 name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      sync_preview:
+        description: '同步发布 Preview 版本（true：同时发布 Preview 与正式版；false：只发布正式版）'
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -164,3 +171,17 @@ jobs:
             --notes-file dist/notes/release_notes.md \
             --latest \
             --verify-tag
+
+  preview:
+    name: 同步发布 Preview 版本
+    # 手动触发时勾选 / 选择 true（默认）才同步跑 Preview 发布；false 时整个 job 跳过
+    if: ${{ inputs.sync_preview }}
+    needs: prepare
+    permissions:
+      contents: write
+    # 直接复用 Preview 发布工作流，指向正式版刚打的 tag，
+    # 这样 Preview 版本号、说明、安装包都基于同一份提交，且由本次 Release 同步等待完成
+    uses: ./.github/workflows/preview-release.yml
+    with:
+      ref: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
