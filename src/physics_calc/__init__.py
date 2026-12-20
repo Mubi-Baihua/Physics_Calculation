@@ -1,6 +1,6 @@
 """Physics Calculation —— 物理计算器。"""
 
-__version__ = "1.0.2651.1"
+__version__ = "1.0.2651.2"
 
 #: 设置页里展示的联系方式与项目链接。留空则整行不显示，填上即出现。
 FEEDBACK_EMAIL = ""
