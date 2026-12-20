@@ -13,8 +13,12 @@
 
 用法::
 
-    python tools/next_version.py           # 只打印下一个版本号
-    python tools/next_version.py --apply   # 同时写回 __init__.py
+    python tools/next_version.py             # 只打印下一个正式版版本号
+    python tools/next_version.py --apply     # 同时写回 __init__.py
+    python tools/next_version.py --preview   # 打印 / 写入 Preview 版本号
+
+Preview 版本与正式版共用同一套递增序号，只在版本号前加 ``Preview``
+（例如 ``Preview1.0.2651.4``），对应的 Git 标签为 ``Preview-v1.0.2651.4``。
 """
 
 from __future__ import annotations
@@ -65,13 +69,29 @@ def _git_tags() -> list[str]:
     return [line.strip() for line in output.splitlines() if line.strip()]
 
 
+PREVIEW_PREFIX = "Preview"
+
+
+def is_preview_version(version: str) -> bool:
+    """版本号是否带有 Preview 前缀。"""
+    return (version or "").strip().startswith(PREVIEW_PREFIX)
+
+
+def strip_preview_prefix(version: str) -> str:
+    text = (version or "").strip()
+    if is_preview_version(text):
+        return text[len(PREVIEW_PREFIX):]
+    return text
+
+
 def next_version(
     current: str,
     *,
     today: _dt.date | None = None,
     existing: list[str] | tuple[str, ...] = (),
+    preview: bool = False,
 ) -> str:
-    """按规则算出下一个版本号。"""
+    """按规则算出下一个版本号（``preview=True`` 时带 ``Preview`` 前缀）。"""
     numbers = re.findall(r"\d+", current or "")
     major = int(numbers[0]) if numbers else 1
     minor = int(numbers[1]) if len(numbers) > 1 else 0
@@ -80,22 +100,25 @@ def next_version(
     yy = iso.year % 100
     week = iso.week
     prefix = f"{major}.{minor}.{yy:02d}{week:02d}"
-    pattern = re.compile(rf"^v?{re.escape(prefix)}\.(\d+)$")
+    # 正式标签 v1.0.2651.1 与 Preview 标签 Preview-v1.0.2651.2 共用序号
+    pattern = re.compile(rf"^(?:Preview-)?v?{re.escape(prefix)}\.(\d+)$", re.IGNORECASE)
     seqs = [0]
     for tag in existing:
         match = pattern.match(tag.strip())
         if match:
             seqs.append(int(match.group(1)))
     # 当前源码里的版本若已经是本周版本（即使还没打 tag），也要往后顺延
-    match = pattern.match(current.strip())
+    match = pattern.match(strip_preview_prefix(current))
     if match:
         seqs.append(int(match.group(1)))
-    return f"{prefix}.{max(seqs) + 1}"
+    version = f"{prefix}.{max(seqs) + 1}"
+    return f"{PREVIEW_PREFIX}{version}" if preview else version
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="计算下一个版本号")
     parser.add_argument("--apply", action="store_true", help="把新版本号写回 __init__.py")
+    parser.add_argument("--preview", action="store_true", help="生成带 Preview 前缀的预览版版本号")
     parser.add_argument("--today", help="指定日期 YYYY-MM-DD（调试用）")
     parser.add_argument(
         "--existing",
@@ -110,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         else _git_tags()
     )
     current = read_version()
-    version = next_version(current, today=day, existing=existing)
+    version = next_version(current, today=day, existing=existing, preview=args.preview)
     if args.apply:
         write_version(version)
     sys.stdout.write(version + "\n")

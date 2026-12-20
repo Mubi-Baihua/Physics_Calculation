@@ -249,7 +249,7 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 | `android` | `PhysicsCalculation-Android-APK` 里的 `PhysicsCalculation-<版本>-arm64-v8a.apk` |
 | `both` | 两个作业并行跑，互不影响：一个失败不会连累另一个 |
 
-流程只上传 Artifact，**不发 Release、不写回分支**。版本号取自 `src/physics_calc/__init__.py` 的 `__version__`，改完再点 Run workflow 即可。打包工作流还有两个版本输入：`pyside_version`（Windows 用，默认 `6.12.1`）和 `flet_version`（Android 用，默认 `1.1.4`）。
+流程只上传 Artifact，**不发 Release、不写回分支**。版本号取自 `src/physics_calc/__init__.py` 的 `__version__`，改完再点 Run workflow 即可。打包工作流还有两个版本输入：`pyside_version`（Windows 用，默认 `6.12.1`）和 `flet_version`（Android 用，默认 `1.1.4`），以及 `channel`（`release` 正式版 / `preview` 预览版）。
 
 ## 在线更新与 Release
 
@@ -261,11 +261,21 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 - 下载完成后弹窗询问是否现在安装，确认后自动启动安装程序（Windows 安装包 / Android 系统安装界面）；
 - 下载同时尝试 GitHub 官方与多个镜像源，并按 Range 分片多线程并发下载，失败自动切换源。
 
-发布由 `.github/workflows/release.yml` 自动完成（推送到 `main` 或手动 Run workflow）：
+发布由 Actions 手动触发，先由工作流构建，再发布 GitHub Release：
 
-1. 检出全部历史，运行 `tools/next_version.py --apply` 生成新版本号并写回 `src/physics_calc/__init__.py`。版本号形如 `1.0.2651.1`：前两段取自源码里的 `主.次`，第三段 `2651` 是两位年份 `26` + 两位 ISO 周数 `51`，第四段 `1` 是本周第几个版本（根据已有 `v*` 标签自动递增）；
-2. 发布说明由「上一次 Release 标签到本次提交」之间的全部 Git 提交生成，包含提交标题、提交人与日期；
-3. 提交版本号（带 `[skip ci]`）、打 `v<版本>` 标签，并复用 `build.yml` 打出 Windows 安装包与 Android APK，一起作为 Release 资产上传，供程序内更新下载。
+- **正式版**：`.github/workflows/release.yml`（Actions → Release → Run workflow）；
+- **Preview 版**：`.github/workflows/preview-release.yml`（Actions → Preview Release → Run workflow）。
+
+两者流程一致：
+
+1. 检出全部历史，正式版运行 `tools/next_version.py --apply`，Preview 版运行 `tools/next_version.py --apply --preview` 生成新版本号并写回 `src/physics_calc/__init__.py`。版本号形如 `1.0.2651.1`：前两段取自源码里的 `主.次`，第三段 `2651` 是两位年份 `26` + 两位 ISO 周数 `51`，第四段 `1` 是本周第几个版本（正式版 `v*` 与 Preview 版 `Preview-v*` 标签共用序号自动递增）。Preview 版只在版本号前加 `Preview`，例如 `Preview1.0.2651.4`；
+2. 发布说明由「上一次同渠道 Release 标签到本次提交」之间的全部 Git 提交生成，包含提交标题、提交人与日期；
+3. 提交版本号（带 `[skip ci]`）、打标签（正式版 `v<版本>`，Preview 版 `Preview-v<版本数字部分>`），并复用 `build.yml` 对应 `channel` 打出 Windows 安装包与 Android APK，一起作为 Release 资产上传；
+4. 正式版以普通 Release 发布并标记 Latest；Preview 版以 GitHub 预发布（`--prerelease`，不占 Latest）发布。
+
+**Preview 与正式版共存**：Preview 渠道使用独立标识与独立签名密钥——Windows 安装包使用不同的 AppId / 安装目录 / 显示名称 `Physics Calculation Preview`；Android 使用独立 applicationId `org.physicsCalculation.physicsCalculation.preview` 和独立固定 keystore `packaging/debug_keystore_preview.b64`（同样 storepass / keypass 为 `android`、别名 `androiddebugkey`，证书 SHA-256 `1A:64:E2:11:67:B0:72:86:11:9C:C3:D9:5C:5F:0E:61:D3:60:33:9F:EA:51:FE:99:C2:39:E2:92:1F:68:DD:4B`），可在同一台设备上与正式版同时安装。
+
+**更新通道**：`physics_calc.core.updater` 会读取当前 `__version__`——带 `Preview` 时只检查标签含 `Preview` 的 Release；正式版自动忽略所有带 Preview 标签以及 GitHub 预发布的 Release，不会下载 Preview 包。手机端与电脑端共用这套逻辑。
 
 - Windows：Nuitka 打出 `main.dist`，再由 Inno Setup 编译成安装包（脚本在 `.github/inno/PhysicsCalculation.iss`）。打包时用 `--nofollow-import-to=physics_calc.mobile` 排除手机端模块，安装包不需要 Flet。
 - Android：**Flet** 的 `flet build apk`（Flutter + serious_python）。Flet CLI 会自动安装与之匹配的 Flutter SDK 并缓存到 `~/flutter`，APK 内由 serious_python 自带 Python 3.14 运行时；应用入口为 `src/mobile_main.py`，图标取自 `src/assets/icon.png`。产物是 `arm64-v8a` 单架构包，applicationId 与原包一致（`org.physicsCalculation.physicsCalculation`），可直接覆盖安装旧版。

@@ -18,8 +18,15 @@
 #endif
 
 ; ---- 可被 /D 覆盖的变量 ----------------------------------------------------
+#ifndef IsPreview
+  #define IsPreview 0
+#endif
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
+#endif
+; 文件版本资源必须是纯数字（Preview 版本号去掉 Preview 前缀）
+#ifndef MyAppVersionNumeric
+  #define MyAppVersionNumeric MyAppVersion
 #endif
 #ifndef MyAppExeName
   #define MyAppExeName "Physics Calculation.exe"
@@ -37,10 +44,15 @@
   #define ChineseMessagesFile AddBackslash(SourcePath) + "ChineseSimplified.isl"
 #endif
 
-; ---- 固定信息 --------------------------------------------------------------
-#define MyAppName "Physics Calculation"
+; ---- 渠道信息（Preview 版使用不同的 AppId / 名称 / 目录，可与正式版共存）-----
+#if IsPreview != 0
+  #define MyAppName "Physics Calculation Preview"
+  #define MyAppId "{{8E3D2A14-6B7C-4F91-A2D5-9C0E4B7F1A63}}"
+#else
+  #define MyAppName "Physics Calculation"
+  #define MyAppId "{{4C1B7F62-9D3E-4A55-9F2C-1E8B6A0D7C31}}"
+#endif
 #define MyAppPublisher "Physics Calculation"
-#define MyAppId "{{4C1B7F62-9D3E-4A55-9F2C-1E8B6A0D7C31}"
 
 [Setup]
 ; AppId 决定升级关系：同一个值的新包会覆盖安装旧包，切勿随意修改
@@ -51,10 +63,10 @@ AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 ; 安装程序自身的文件图标（7 档尺寸，由 tools/make_icon.py 从 LOGO 生成）
 SetupIconFile={#RepoRoot}\packaging\app.ico
-VersionInfoVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersionNumeric}
 VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion={#MyAppVersion}
+VersionInfoProductVersion={#MyAppVersionNumeric}
 
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}

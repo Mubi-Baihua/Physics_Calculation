@@ -1,0 +1,170 @@
+# Preview 发布 Release（仅手动 Run workflow）：
+#   1. 按与正式版相同的规则计算下一个版本号，并在前面加 Preview
+#      （例如 Preview1.0.2651.4），写回 src/physics_calc/__init__.py、提交并打
+#      Preview-v1.0.2651.4 标签；正式版与 Preview 版共用递增序号，互不重复；
+#   2. 发布说明取自「上一次 Preview 发布标签到本次提交」之间的全部提交；
+#   3. 复用 build.yml 的 preview 渠道打出独立标识 / 独立签名密钥的 Windows 安装包与
+#      Android APK，以 GitHub 预发布（tag 带 Preview 标记）发布；
+#   4. 带 Preview 的客户端只检查 Preview 标签，正式版忽略 Preview 标签。
+
+name: Preview Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+
+jobs:
+  prepare:
+    name: 生成 Preview 版本号与发布说明
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: 检出全部代码与历史
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: 计算 Preview 版本号并写回 __init__.py
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(python tools/next_version.py --apply --preview)"
+          base="${version#Preview}"
+          tag="Preview-v${base}"
+          echo "Preview 版本号：${version}（tag ${tag}）"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+          echo "TAG=${tag}" >> "$GITHUB_ENV"
+          git --no-pager diff -- src/physics_calc/__init__.py
+
+      - name: 生成发布说明（上次 Preview 发布以来的全部提交与提交人）
+        run: |
+          set -euo pipefail
+          prev="$(git describe --tags --abbrev=0 --match 'Preview-v*' HEAD 2>/dev/null || true)"
+          {
+            echo "> Preview 预览版本，仅用于提前体验；正式版不会自动更新到 Preview。"
+            echo
+            echo "## 更新内容"
+            echo
+            if [ -n "$prev" ]; then
+              echo "自上一次 Preview 发布 \`${prev}\` 以来的提交："
+              range="${prev}..HEAD"
+            else
+              echo "首次 Preview 发布，包含以下提交："
+              range="HEAD"
+            fi
+            echo
+            git log ${range} --no-merges --reverse --date=short \
+              --pretty=format:'- %s（提交人：%an，%ad）'
+            echo
+            echo
+            echo "## 安装包"
+            echo
+            echo "- Windows：\`Physics Calculation Preview ${VERSION} setup.exe\`"
+            echo "- Android：\`PhysicsCalculation-${VERSION}-arm64-v8a.apk\`"
+            echo
+            echo "在 Preview 版程序「设置 → 检查更新」中可直接下载并安装新版本。"
+          } > release_notes.md
+          echo "----- release_notes.md -----"
+          cat release_notes.md
+
+      - name: 上传发布说明
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release_notes.md
+          retention-days: 7
+
+      - name: 提交版本号并推送 tag
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/physics_calc/__init__.py
+          if git diff --cached --quiet; then
+            echo "版本号未变化，跳过提交"
+          else
+            git commit -m "chore(preview): ${TAG} [skip ci]"
+          fi
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::标签 ${TAG} 已存在"
+            exit 1
+          fi
+          git tag "${TAG}"
+          git push origin "HEAD:main"
+          git push origin "${TAG}"
+
+  build:
+    name: 打包 Preview 安装包
+    needs: prepare
+    uses: ./.github/workflows/build.yml
+    with:
+      target: both
+      channel: preview
+      ref: ${{ needs.prepare.outputs.tag }}
+
+  publish:
+    name: 发布 GitHub Preview Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载 Windows 安装包
+        uses: actions/download-artifact@v4
+        with:
+          name: PhysicsCalculation-Windows-Setup
+          path: dist/windows
+
+      - name: 下载 Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: PhysicsCalculation-Android-APK
+          path: dist/android
+
+      - name: 下载发布说明
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: dist/notes
+
+      - name: 创建 Preview Release 并上传安装包
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          files=()
+          while IFS= read -r -d '' f; do files+=("$f"); done < <(
+            find dist/windows dist/android -type f \( -name '*.exe' -o -name '*.apk' \) -print0
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::没有可上传的安装包"
+            exit 1
+          fi
+          printf '将上传：\n%s\n' "${files[@]}"
+          gh release create "${TAG}" "${files[@]}" \
+            --title "Physics Calculation ${VERSION}" \
+            --notes-file dist/notes/release_notes.md \
+            --prerelease \
+            --latest=false \
+            --verify-tag

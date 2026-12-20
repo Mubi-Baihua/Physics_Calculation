@@ -1,4 +1,4 @@
-# 自动发布 Release：
+# 正式版 Release（仅手动 Run workflow；先手动触发，再构建，最后发布）：
 #   1. 检出全部代码与历史标签，按 tools/next_version.py 规则生成新版本号
 #      （主.次 取自 __init__.py，第三段为两位年份+两位周数，第四段为周内序号），
 #      写回 src/physics_calc/__init__.py 并提交、打 tag；
@@ -116,6 +116,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       target: both
+      channel: release
       ref: ${{ needs.prepare.outputs.tag }}
 
   publish:
@@ -161,4 +162,5 @@ jobs:
           gh release create "${TAG}" "${files[@]}" \
             --title "Physics Calculation ${VERSION}" \
             --notes-file dist/notes/release_notes.md \
+            --latest \
             --verify-tag

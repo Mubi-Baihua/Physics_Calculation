@@ -91,35 +91,69 @@ def test_urls() -> None:
 
 def test_release_api() -> None:
     global CHECKS
-    payload = {
-        "tag_name": "v1.0.2651.1",
-        "name": "Physics Calculation 1.0.2651.1",
+    stable_payload = {
+        "tag_name": "v1.0.2651.3",
+        "name": "Physics Calculation 1.0.2651.3",
         "body": "- 修复问题（提交人：张三）",
-        "html_url": "https://github.com/o/r/releases/tag/v1.0.2651.1",
+        "html_url": "https://github.com/o/r/releases/tag/v1.0.2651.3",
         "published_at": "2026-12-20T00:00:00Z",
         "assets": [
             {
-                "name": "Physics Calculation 1.0.2651.1 setup.exe",
+                "name": "Physics Calculation 1.0.2651.3 setup.exe",
                 "browser_download_url": "https://example.com/setup.exe",
                 "size": 123,
             }
         ],
     }
+    preview_payload = {
+        "tag_name": "Preview-v1.0.2651.4",
+        "name": "Physics Calculation Preview1.0.2651.4",
+        "body": "- Preview 改动（提交人：李四）",
+        "html_url": "https://github.com/o/r/releases/tag/Preview-v1.0.2651.4",
+        "published_at": "2026-12-20T01:00:00Z",
+        "prerelease": True,
+        "assets": [
+            {
+                "name": "Physics Calculation Preview Preview1.0.2651.4 setup.exe",
+                "browser_download_url": "https://example.com/preview-setup.exe",
+                "size": 456,
+            }
+        ],
+    }
+    # GitHub /releases 按时间倒序：Preview 排在正式版前面
+    releases = [preview_payload, stable_payload]
 
     def opener(request, timeout=0):
-        check("api.github.com" in request.full_url, "请求 GitHub API")
-        return _FakeResponse(json.dumps(payload).encode("utf-8"))
+        check(
+            "api.github.com" in request.full_url and "/releases" in request.full_url,
+            "请求 GitHub Releases API",
+        )
+        return _FakeResponse(json.dumps(releases).encode("utf-8"))
 
     latest = fetch_latest_release("o/r", opener=opener)
-    check(latest.version == "1.0.2651.1", "读取 tag 作为版本")
+    check(latest.version == "1.0.2651.3", "正式版忽略 Preview 标签，读取 tag 作为版本")
     check("提交人：张三" in latest.notes, "读取更新说明")
     check(latest.assets[0].size == 123, "读取资源大小")
+    preview = fetch_latest_release("o/r", preview=True, opener=opener)
+    check(preview.version == "Preview1.0.2651.4", "Preview 版读取 Preview 标签的版本")
+    check(preview.tag == "Preview-v1.0.2651.4", "保留 Preview 标签")
+    check("李四" in preview.notes, "Preview 读取自己的更新说明")
 
-    update, current = check_latest_release("1.0.0", repo="o/r", platform="windows", opener=opener)
-    check(update is not None and update.version == "1.0.2651.1", "旧版本发现更新")
-    check(current.version == "1.0.2651.1", "同时返回最新 Release")
-    update, _ = check_latest_release("1.0.2651.1", repo="o/r", platform="windows", opener=opener)
-    check(update is None, "已是最新时不提示")
+    update, current = check_latest_release("1.0.2651.2", repo="o/r", platform="windows", opener=opener)
+    check(update is not None and update.version == "1.0.2651.3", "正式版更新不会拿到 Preview 包")
+    check("preview" not in update.asset_for("windows").url.lower(), "正式版不下载 Preview 资产")
+    check(current.version == "1.0.2651.3", "同时返回最新正式 Release")
+    update, _ = check_latest_release("1.0.2651.3", repo="o/r", platform="windows", opener=opener)
+    check(update is None, "正式版已是最新时不提示")
+
+    update, _ = check_latest_release("Preview1.0.2651.3", repo="o/r", platform="windows", opener=opener)
+    check(update is not None and update.version == "Preview1.0.2651.4", "带 Preview 的版本只检查 Preview 标签")
+    update, _ = check_latest_release("Preview1.0.2651.4", repo="o/r", platform="windows", opener=opener)
+    check(update is None, "Preview 已是最新时不提示")
+
+    def only_windows(request, timeout=0):
+        stable = dict(stable_payload, assets=[])
+        return _FakeResponse(json.dumps([stable]).encode("utf-8"))
 
     def broken(request, timeout=0):
         raise OSError("offline")
@@ -127,6 +161,12 @@ def test_release_api() -> None:
     try:
         fetch_latest_release("o/r", opener=broken)
         raise AssertionError("网络失败应抛 UpdateError")
+    except UpdateError:
+        CHECKS += 1
+
+    try:
+        fetch_latest_release("o/r", preview=True, opener=lambda r, timeout=0: _FakeResponse(json.dumps([stable_payload]).encode("utf-8")))
+        raise AssertionError("没有 Preview Release 应抛 UpdateError")
     except UpdateError:
         CHECKS += 1
 
@@ -157,12 +197,33 @@ def test_next_version() -> None:
         == "1.0.2651.1",
         "不同周重新从 1 计数",
     )
+    check(
+        next_version.next_version(
+            "1.0.2651.4",
+            today=dt.date(2026, 12, 20),
+            existing=["v1.0.2651.3", "Preview-v1.0.2651.4"],
+            preview=True,
+        )
+        == "Preview1.0.2651.5",
+        "Preview 版本号加前缀，且与正式版共用递增序号",
+    )
+    check(
+        next_version.next_version(
+            "Preview1.0.2651.4",
+            today=dt.date(2026, 12, 20),
+            existing=["v1.0.2651.3", "Preview-v1.0.2651.4"],
+        )
+        == "1.0.2651.5",
+        "Preview 之后发正式版继续顺延序号",
+    )
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / "__init__.py"
         target.write_text('"""x"""\n\n__version__ = "1.0.0"\nGITHUB_URL = "x"\n', encoding="utf-8")
         next_version.write_version("1.0.2651.1", target)
         check(next_version.read_version(target) == "1.0.2651.1", "写回 __version__")
         check('GITHUB_URL = "x"' in target.read_text(encoding="utf-8"), "不改动其他内容")
+        next_version.write_version("Preview1.0.2651.5", target)
+        check(next_version.read_version(target) == "Preview1.0.2651.5", "可写入 Preview 版本号")
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):

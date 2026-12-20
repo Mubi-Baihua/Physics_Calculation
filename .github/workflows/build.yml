@@ -6,6 +6,7 @@ name: 打包 Physics Calculation
 #   pyside_version  PySide6 版本，Windows 桌面端用（默认 6.12.1）
 #   flet_version    Flet CLI 版本，Android 手机端（flet build apk）用（默认 1.1.4）
 #   python_version Windows 打包用的 Python（默认 3.13）
+#   channel        发布渠道：release 正式版 / preview 预览版（标识、签名密钥、名称不同，可共存）
 #
 # 产物只有 Actions 里的 Artifact，不发 Release、不写回仓库分支：
 #   PhysicsCalculation-Windows-Setup   → Physics Calculation <版本> setup.exe
@@ -38,7 +39,15 @@ on:
         description: 'Windows 打包所用 Python 版本'
         required: false
         default: '3.13'
-  # 也可以被 Release 工作流复用：打包完成后由它把产物挂到 Release 上
+      channel:
+        description: '发布渠道'
+        required: true
+        type: choice
+        default: 'release'
+        options:
+          - release
+          - preview
+  # 也可以被 Release / Preview Release 工作流复用：打包完成后由它把产物挂到 Release 上
   workflow_call:
     inputs:
       target:
@@ -61,6 +70,11 @@ on:
         required: false
         type: string
         default: '3.13'
+      channel:
+        description: '发布渠道：release 正式版 / preview 预览版'
+        required: false
+        type: string
+        default: 'release'
       ref:
         description: '要打包的 commit / tag（空则用当前触发提交）'
         required: false
@@ -75,7 +89,7 @@ env:
   PYTHONIOENCODING: 'utf-8'
   PIP_PROGRESS_BAR: 'off'
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
-  APP_NAME: Physics Calculation
+  APP_NAME: ${{ inputs.channel == 'preview' && 'Physics Calculation Preview' || 'Physics Calculation' }}
 
 jobs:
   # ==========================================================================
@@ -110,9 +124,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $version = (& python tools/version.py).Trim()
           if (-not $version) { throw '无法从 src/physics_calc/__init__.py 读取版本号' }
+          $numeric = if ($version.StartsWith('Preview')) { $version.Substring(7) } else { $version }
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VERSION_NUMERIC=$numeric" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SETUP_BASE=$env:APP_NAME $version setup" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "版本号：$version"
+          Write-Host "版本号：$version（文件版本：$numeric，渠道：${{ inputs.channel }}）"
 
       - name: 安装依赖
         run: |
@@ -205,19 +221,22 @@ jobs:
           Write-Host "使用编译器：$iscc"
 
           $script = Join-Path $env:GITHUB_WORKSPACE '.github\inno\PhysicsCalculator.iss'
-          & $iscc `
-            "/DMyAppVersion=$env:VERSION" `
-            "/DOutputBaseFilename=$env:SETUP_BASE" `
-            "/DMyAppExeName=$env:APP_NAME.exe" `
-            "/DRepoRoot=$env:GITHUB_WORKSPACE" `
-            $script
+          $isccArgs = @(
+            "/DMyAppVersion=$env:VERSION",
+            "/DMyAppVersionNumeric=$env:VERSION_NUMERIC",
+            "/DOutputBaseFilename=$env:SETUP_BASE",
+            "/DMyAppExeName=$env:APP_NAME.exe",
+            "/DRepoRoot=$env:GITHUB_WORKSPACE"
+          )
+          if ("${{ inputs.channel }}" -eq 'preview') { $isccArgs += '/DIsPreview=1' }
+          & $iscc @isccArgs $script
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup 编译失败（退出码 $LASTEXITCODE）" }
 
           $setup = Join-Path $env:GITHUB_WORKSPACE "release\$env:SETUP_BASE.exe"
           if (-not (Test-Path $setup)) { throw "未生成安装包：$setup" }
           $actual = ([string](Get-Item $setup).VersionInfo.ProductVersion).Trim()
-          if ($actual -ne $env:VERSION) {
-            throw "安装包版本号不一致：期望 $env:VERSION，实际 $actual"
+          if ($actual -ne $env:VERSION_NUMERIC) {
+            throw "安装包版本号不一致：期望 $env:VERSION_NUMERIC，实际 $actual"
           }
           Write-Host ("安装包：{0}（{1} MB）" -f $setup, [math]::Round((Get-Item $setup).Length / 1MB, 1))
 
@@ -251,8 +270,10 @@ jobs:
       # 只用来运行 flet CLI；APK 里的 Python 由 serious_python 自带
       ANDROID_CLI_PYTHON: '3.12'
       ANDROID_APP_PYTHON: '3.14'
-      # 与原 PySide6 安卓包相同的 applicationId，配合固定签名可直接覆盖安装
-      ANDROID_APP_ID: org.physicsCalculation.physicsCalculation
+      # 正式版保持原 applicationId 与签名；Preview 版使用独立 applicationId 与独立密钥，
+      # 两个包可以同时安装在同一台手机上。
+      ANDROID_APP_ID: ${{ inputs.channel == 'preview' && 'org.physicsCalculation.physicsCalculation.preview' || 'org.physicsCalculation.physicsCalculation' }}
+      ANDROID_KEYSTORE_B64: ${{ inputs.channel == 'preview' && 'packaging/debug_keystore_preview.b64' || 'packaging/debug_keystore.b64' }}
 
     steps:
       - name: 检出代码
@@ -313,7 +334,7 @@ jobs:
             ~/.flet/cache
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: flet-android-${{ runner.os }}-flet${{ inputs.flet_version }}-v1
+          key: flet-android-${{ runner.os }}-${{ inputs.channel }}-flet${{ inputs.flet_version }}-v1
           restore-keys: |
             flet-android-${{ runner.os }}-flet${{ inputs.flet_version }}-
 
@@ -323,7 +344,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.android"
-          base64 -d packaging/debug_keystore.b64 > "$HOME/.android/debug.keystore"
+          base64 -d "$ANDROID_KEYSTORE_B64" > "$HOME/.android/debug.keystore"
           chmod 600 "$HOME/.android/debug.keystore"
           keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
 
@@ -347,7 +368,7 @@ jobs:
           flet build apk \
             --project PhysicsCalculation \
             --artifact PhysicsCalculation \
-            --product "Physics Calculation" \
+            --product "$APP_NAME" \
             --bundle-id "$ANDROID_APP_ID" \
             --build-version "$APP_VERSION" \
             --build-number "${GITHUB_RUN_NUMBER}" \

@@ -130,40 +130,27 @@ def repo_slug(url: str = GITHUB_URL) -> str:
 # ---------------------------------------------------------------------------
 # 检查 Release
 # ---------------------------------------------------------------------------
-def fetch_latest_release(
-    repo: str | None = None,
-    *,
-    timeout: float = API_TIMEOUT,
-    opener: Callable[..., object] | None = None,
-) -> ReleaseInfo:
-    """请求 GitHub API 获取最新正式 Release。"""
-    slug = repo or repo_slug()
-    api = f"https://api.github.com/repos/{slug}/releases/latest"
-    request = urllib.request.Request(
-        api,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    open_fn = opener or urllib.request.urlopen
-    try:
-        with open_fn(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise UpdateError("仓库还没有发布任何 Release") from exc
-        raise UpdateError(f"检查更新失败：服务器返回 {exc.code}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise UpdateError(f"检查更新失败：无法连接更新服务器（{exc}）") from exc
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise UpdateError("检查更新失败：服务器返回了无法解析的内容") from exc
+PREVIEW_MARK = "preview"
 
-    if not isinstance(payload, dict) or payload.get("draft"):
-        raise UpdateError("没有可用的 Release")
+
+def is_preview_version(version: str) -> bool:
+    """版本号中是否带有 ``Preview`` 标记（不区分大小写）。"""
+    return PREVIEW_MARK in (version or "").lower()
+
+
+def _is_preview_release(payload: dict) -> bool:
+    """Release 的标签是否带有 Preview 标记。"""
     tag = str(payload.get("tag_name") or "").strip()
-    version = tag.lstrip("vV") or str(payload.get("name") or "").strip()
+    return PREVIEW_MARK in tag.lower()
+
+
+def _parse_release(payload: dict) -> ReleaseInfo:
+    tag = str(payload.get("tag_name") or "").strip()
+    if tag.lower().startswith("preview-"):
+        version = "Preview" + tag[len("preview-"):].lstrip("vV")
+    else:
+        version = tag.lstrip("vV")
+    version = version or str(payload.get("name") or "").strip()
     if not version:
         raise UpdateError("Release 缺少版本号")
     assets = []
@@ -191,15 +178,79 @@ def fetch_latest_release(
     )
 
 
+def fetch_latest_release(
+    repo: str | None = None,
+    *,
+    preview: bool = False,
+    timeout: float = API_TIMEOUT,
+    opener: Callable[..., object] | None = None,
+) -> ReleaseInfo:
+    """请求 GitHub API 获取最新 Release。
+
+    * ``preview=False``（正式版）：只看不带 Preview 标记、也未标为预发布的 Release；
+    * ``preview=True``（Preview 版）：只看标签带有 Preview 标记的 Release。
+    """
+    slug = repo or repo_slug()
+    api = f"https://api.github.com/repos/{slug}/releases?per_page=100"
+    request = urllib.request.Request(
+        api,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise UpdateError("仓库还没有发布任何 Release") from exc
+        raise UpdateError(f"检查更新失败：服务器返回 {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise UpdateError(f"检查更新失败：无法连接更新服务器（{exc}）") from exc
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise UpdateError("检查更新失败：服务器返回了无法解析的内容") from exc
+
+    items = payload if isinstance(payload, list) else [payload]
+    chosen: dict | None = None
+    for item in items:
+        if not isinstance(item, dict) or item.get("draft"):
+            continue
+        marked_preview = _is_preview_release(item)
+        if preview:
+            if marked_preview:
+                chosen = item
+                break
+        else:
+            # 正式版忽略所有带 Preview 标签（以及被 GitHub 标为预发布）的 Release
+            if not marked_preview and not item.get("prerelease"):
+                chosen = item
+                break
+    if chosen is None:
+        if preview:
+            raise UpdateError("仓库还没有发布任何 Preview Release")
+        raise UpdateError("仓库还没有发布任何 Release")
+    return _parse_release(chosen)
+
+
 def check_latest_release(
     current: str,
     *,
     repo: str | None = None,
     platform: str | None = None,
     opener: Callable[..., object] | None = None,
+    preview: bool | None = None,
 ) -> tuple[ReleaseInfo | None, ReleaseInfo]:
-    """返回 ``(有更新时的 Release, 最新 Release)``；已是最新时第一项为 None。"""
-    latest = fetch_latest_release(repo, opener=opener)
+    """返回 ``(有更新时的 Release, 最新 Release)``；已是最新时第一项为 None。
+
+    当前版本号带 ``Preview`` 时只检查 Preview 标签的 Release；
+    正式版本会忽略 Preview 标签，绝不下载 Preview 包。
+    """
+    if preview is None:
+        preview = is_preview_version(current)
+    latest = fetch_latest_release(repo, preview=preview, opener=opener)
     if not is_newer(latest.version, current):
         return None, latest
     if latest.asset_for(platform) is None:
