@@ -168,6 +168,59 @@ def test_variables_and_constants() -> None:
     check(controller.constants()[0][2] == "10", "恢复默认数据后 g = 10")
 
 
+def test_variable_persistence() -> None:
+    controller = MobileController()
+    controller.reset_data()
+    controller.clear_assignments()
+    check(not controller.assigned, "初始没有字母变量")
+
+    ok, _message = controller.add_variable(" X ", "2", "A")
+    check(ok, "添加变量 x = 2 A")
+    saved = json.loads(
+        (storage.user_dir() / storage.ASSIGNMENTS_FILE).read_text(encoding="utf-8")
+    )
+    check(
+        saved == [{"letter": "x", "value_si": "2", "unit": "A", "dimension": "current"}],
+        f"变量写入 assignments.json：{saved}",
+    )
+
+    restored = MobileController()
+    check("x" in restored.assigned, "重新打开后恢复变量 x")
+    check(restored.assigned["x"].value_si == Fraction(2), "恢复国际单位数值")
+    check(restored.assigned["x"].unit == "A", "恢复单位")
+    check(restored.submit("x*2").status == "4 A", "恢复的变量可直接参与计算")
+
+    # 在输入里直接定义变量也会保存
+    restored.submit("y=1/2A", remember=False)
+    reopened = MobileController()
+    check(reopened.assigned["y"].value_si == Fraction(1, 2), "输入定义的变量也保存")
+    check(reopened.assigned["y"].unit == "A", "输入定义的变量保留单位")
+
+    # 删除、清空都同步写盘
+    reopened.remove_assignment("x")
+    check("x" not in MobileController().assigned, "删除变量后重启不再出现")
+    check("y" in MobileController().assigned, "删除单个不影响其它变量")
+    reopened.clear_assignments()
+    check(not MobileController().assigned, "清空变量后重启为空")
+
+    # 损坏或不合规的记录逐条跳过
+    (storage.user_dir() / storage.ASSIGNMENTS_FILE).write_text(
+        json.dumps(
+            [
+                {"letter": "z", "value_si": "3", "unit": "V"},
+                {"letter": "xy", "value_si": "1"},
+                {"letter": "q", "value_si": "not-a-number"},
+                {"letter": "g", "value_si": "9"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    loaded = MobileController()
+    check(list(loaded.assigned) == ["z"], f"坏记录被跳过：{list(loaded.assigned)}")
+    check(loaded.assigned["z"].dimension == "voltage", "量纲由单位推出")
+    MobileController().clear_assignments()
+
+
 def test_formula_and_unit_tables() -> None:
     controller = MobileController()
     controller.reset_data()
@@ -251,6 +304,7 @@ def main() -> int:
         test_submit_and_history,
         test_ambiguity_and_formula_choice,
         test_variables_and_constants,
+        test_variable_persistence,
         test_formula_and_unit_tables,
         test_json_editing,
     ):

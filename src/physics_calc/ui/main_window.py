@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import storage
+from ..core.assignments import load_assignments, save_assignments
 from ..core.command import Assignment, ResultRow, parse_command, run_command
 from ..core.numbers import format_decimal, parse_number
 from ..core.library import (
@@ -108,13 +109,13 @@ HELP_TEXT = """<b>输入规则</b>
 <li><b>立方根 / n 次根</b>：<b>根号后紧跟的数字是根指数</b>，例如 <code>9√3</code> 是 9 的立方根（³√9）、<code>8√3</code> = 2、<code>16√4</code> 是 16 的四次方根；<b>根号前用括号隔开表示倍数</b>，例如 <code>3(√9)</code> 是 3 倍根号 9，等于 9。</li>
 <li><b>三角函数</b>：<code>sin30</code>、<code>sin(30°)</code>、<code>cos60</code>、<code>tan45</code>，默认按「度」算；要按弧度写 <code>sin(0.5rad)</code>。空格、全角都会被忽略。</li>
 <li><b>精确形式统一写在「分数」列</b>：<code>√8</code> 显示 <code>2√2</code>、<code>sin45</code> 显示 <code>√2/2</code>、<code>9√3</code> 显示 <code>³√9</code>，也就是化简前/计算前的根式写法；数值列仍给小数。</li>
-<li><b>字母变量</b>：变量名限一个英文字母；<code>x=1A,b=2A</code> 定义变量后，<code>x+b</code> 直接得 <code>3A</code>；也可在「常量与变量」面板里填写，不合规时可改名或取消。</li>
+<li><b>字母变量</b>：变量名限一个英文字母；<code>x=1A,b=2A</code> 定义变量后，<code>x+b</code> 直接得 <code>3A</code>；也可在「常量与变量」面板里填写，不合规时可改名或取消。变量会自动保存，下次打开仍然有效。</li>
 <li><b>常量</b>：重力系数 g 默认 <code>10N/kg</code>，在「常量与变量」面板中双击数值即可修改，输入里写 <code>g=9.8N/kg</code> 可临时覆盖。</li>
 <li>只写数值和单位时（例如 <code>2m</code>），程序按同一行其它已知量判断它属于哪个物理量；仍有多种可能时，在输入框下方列出相关的选项。</li>
 <li>同一物理量有多条公式时（例如串联与并联），结果表上方会给出单选按钮，选择后重新计算。</li>
 </ul>
 <b>计算</b>：按回车键。<b>Ctrl+Shift+字母</b>（也认 Ctrl+Alt+字母）可将选中的结果赋给一个字母——字母变量一律小写，按下的快捷键是大写也会自动转成小写；该字母在输入中被引用时参与计算。
-<br><b>手机</b>：输入框下面有一排 <code>+ − × ÷ = ( ) √</code>，点一下插到光标处，不用在键盘里翻符号。
+<br><b>手机</b>：输入框下面有一排 <code>+ − × ÷ = ( ) √</code>，点一下加到算式末尾，不用在键盘里翻符号。
 <br><b>公式表 / 单位表</b>：单击只选中，<b>点「复制」按钮才复制</b>到剪贴板（右键/长按菜单里也有复制项）；单击、双击都不会改动输入框，需要填进输入框请点「插入」。
 """
 
@@ -131,7 +132,8 @@ class MainWindow(QMainWindow):
             | QMainWindow.GroupedDragging
         )
 
-        self.assigned: dict[str, Assignment] = {}
+        # 字母变量和计算历史一样从用户目录恢复，重启后仍可直接引用
+        self.assigned: dict[str, Assignment] = load_assignments()
         self.choices: dict[int, str] = {}
         #: 用户为某个量选定的算式：symbol -> equation
         self.preferred: dict[str, str] = {}
@@ -865,6 +867,7 @@ class MainWindow(QMainWindow):
         # 输入里新定义的字母变量（x=1A）落到「变量」面板，后续可直接引用
         if command.variables and not outcome.error:
             self.assigned.update(command.variables)
+            save_assignments(self.assigned)
             self._refresh_assignments()
         if outcome.error:
             self.statusBar().showMessage(outcome.error, 10000)
@@ -936,6 +939,7 @@ class MainWindow(QMainWindow):
         self.assigned[letter] = Assignment(
             letter, row.value_si, unit=row.unit, dimension=row.dimension
         )
+        save_assignments(self.assigned)
         self._refresh_assignments()
         unit = f" {row.unit}" if row.unit else ""
         self.statusBar().showMessage(
@@ -1005,6 +1009,7 @@ class MainWindow(QMainWindow):
             unit=unit,
             dimension=dimension,
         )
+        save_assignments(self.assigned)
         self.assign_panel.clear_editors()
         self._refresh_assignments()
         suffix = f" {unit}" if unit else ""
@@ -1059,6 +1064,7 @@ class MainWindow(QMainWindow):
 
     def _remove_assignment(self, letter: str) -> None:
         if self.assigned.pop(letter, None) is not None:
+            save_assignments(self.assigned)
             self._refresh_assignments()
             self.statusBar().showMessage(f"已删除赋值 {letter}。", 4000)
 
@@ -1066,6 +1072,7 @@ class MainWindow(QMainWindow):
         if not self.assigned:
             return
         self.assigned.clear()
+        save_assignments(self.assigned)
         self._refresh_assignments()
         self.statusBar().showMessage("已清空全部赋值。", 4000)
 

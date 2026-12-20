@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from physics_calc.core.library import get_library, load_library, set_library  # noqa: E402
 from physics_calc.ui.main_window import MainWindow  # noqa: E402
-from physics_calc.ui.theme import QSS  # noqa: E402
+from physics_calc.ui.theme import apply_theme  # noqa: E402
 
 DEMOS = [
     ("U=6V,R=4Ω", "main_electric"),
@@ -42,7 +42,7 @@ def main() -> int:
     font.setFamilies(["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"])
     font.setPointSize(9)
     app.setFont(font)
-    app.setStyleSheet(QSS)
+    apply_theme(app, False)
     set_library(load_library())
 
     window = MainWindow()

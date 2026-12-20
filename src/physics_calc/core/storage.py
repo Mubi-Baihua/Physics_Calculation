@@ -25,6 +25,8 @@ ENV_OVERRIDE = "PHYSICS_CALC_DATA"
 STAMP_FILE = ".bundled.json"
 #: 计算历史是运行时数据，不属于可同步的内置 JSON：单独存一份，不参与覆盖/导入
 HISTORY_FILE = "history.json"
+#: 字母变量的赋值（如 x = 1 A）同样单独存一份，重启后继续可用，不参与覆盖/导入
+ASSIGNMENTS_FILE = "assignments.json"
 
 #: 最近一次 ensure_user_files() 里被内置数据替换过的文件（供界面提示）
 SYNCED: list[str] = []
@@ -229,18 +231,15 @@ def write_imported(name: str, data: dict) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# 计算历史
+# 运行时状态：计算历史 / 字母变量
 # ---------------------------------------------------------------------------
-def history_path() -> Path:
-    """历史文件的位置；目录不存在就建好。"""
+def _list_path(filename: str) -> Path:
     directory = user_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    return directory / HISTORY_FILE
+    return directory / filename
 
 
-def load_history() -> list[dict]:
-    """读取历史记录；文件缺失或损坏时当作空历史，绝不因此拖垮启动。"""
-    path = history_path()
+def _load_list(path: Path) -> list[dict]:
     if not path.exists():
         return []
     try:
@@ -252,12 +251,8 @@ def load_history() -> list[dict]:
     return [item for item in data if isinstance(item, dict)]
 
 
-def save_history(entries: list[dict]) -> None:
-    """原子写入历史记录。
-
-    保存失败只影响「下次能否恢复」，不该反过来打断当前计算，所以这里吞掉 IO 错误。
-    """
-    path = history_path()
+def _save_list(path: Path, entries: list[dict]) -> None:
+    """原子写入列表文件；保存失败只影响「下次能否恢复」，不打断当前操作。"""
     tmp = path.with_suffix(".json.tmp")
     try:
         with tmp.open("w", encoding="utf-8") as fp:
@@ -266,3 +261,33 @@ def save_history(entries: list[dict]) -> None:
         tmp.replace(path)
     except OSError:
         pass
+
+
+def history_path() -> Path:
+    """历史文件的位置；目录不存在就建好。"""
+    return _list_path(HISTORY_FILE)
+
+
+def load_history() -> list[dict]:
+    """读取历史记录；文件缺失或损坏时当作空历史，绝不因此拖垮启动。"""
+    return _load_list(history_path())
+
+
+def save_history(entries: list[dict]) -> None:
+    """原子写入历史记录。"""
+    _save_list(history_path(), entries)
+
+
+def assignments_path() -> Path:
+    """字母变量文件的位置；目录不存在就建好。"""
+    return _list_path(ASSIGNMENTS_FILE)
+
+
+def load_assignments() -> list[dict]:
+    """读取上次保存的字母变量；缺失或损坏时当作空，不影响启动。"""
+    return _load_list(assignments_path())
+
+
+def save_assignments(entries: list[dict]) -> None:
+    """原子写入字母变量。"""
+    _save_list(assignments_path(), entries)

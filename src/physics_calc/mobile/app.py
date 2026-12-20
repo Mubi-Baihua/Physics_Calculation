@@ -161,7 +161,7 @@ HELP_MARKDOWN = f"""# 语法说明
 - **立方根 / n 次根**：**根号后紧跟的数字是根指数**，例如 `9√3` 是 9 的立方根（³√9）、`8√3` = 2、`16√4` 是 16 的四次方根；**根号前用括号隔开表示倍数**，例如 `3(√9)` 是 3 倍根号 9，等于 9。
 - **三角函数**：`sin30`、`sin(30°)`、`cos60`、`tan45` 默认按「度」算；要按弧度写 `sin(0.5rad)`。
 - **精确形式**统一显示在「分数」列：`√8` → `2√2`、`sin45` → `√2/2`、`9√3` → `³√9`，数值列仍给小数。
-- **字母变量**：变量名限一个英文字母；`x=1A,b=2A` 定义后 `x+b` 直接得 `3A`；也可在「常量变量」页填写。
+- **字母变量**：变量名限一个英文字母；`x=1A,b=2A` 定义后 `x+b` 直接得 `3A`；也可在「常量变量」页填写。变量会自动保存，重启后仍然保留。
 - **常量**：重力系数 g 默认 `10N/kg`，点一下常量即可修改数值；输入里写 `g=9.8N/kg` 只对这一次生效。
 - 只写数值和单位时（例如 `2m`），程序按同一行其它已知量判断它属于哪个物理量；仍有多种可能时，在输入框上方列出选项。
 - 同一物理量有多条公式时（例如串联与并联），结果表上方会列出可选算式，选择后重新计算。
@@ -169,7 +169,7 @@ HELP_MARKDOWN = f"""# 语法说明
 **计算**
 
 - 按键盘上的回车或点「计算」按钮。
-- 输入框下方有 `{QUICK_KEYS_HELP}` 一排快捷键，点一下插到光标处，不用在键盘里翻符号。
+- 输入框下方有 `{QUICK_KEYS_HELP}` 一排快捷键，点一下加到算式末尾，不用在键盘里翻符号。
 
 **公式 / 单位**
 
@@ -689,15 +689,6 @@ class MobileApp:
         self._show_placeholder("暂无结果", error=False)
         self.page.update()
 
-    def _cursor_position(self, text: str) -> int:
-        selection = self._input.selection
-        if selection is None:
-            return len(text)
-        base = getattr(selection, "base_offset", None)
-        if base is None or base < 0 or base > len(text):
-            return len(text)
-        return base
-
     def _set_input_text(self, text: str, *, cursor_at_end: bool = True) -> None:
         self._input.value = text
         if cursor_at_end:
@@ -706,11 +697,11 @@ class MobileApp:
             )
 
     def _insert_text(self, token: str) -> None:
-        text = self._input.value or ""
-        position = self._cursor_position(text)
-        new_text = text[:position] + token + text[position:]
+        # 快捷符号统一追加到输入框末尾（与电脑端一致）；不读 selection，
+        # 避免输入框失焦后服务端记录的光标停在旧位置/0，把符号插到算式前面。
+        new_text = (self._input.value or "") + token
         self._input.value = new_text
-        cursor = position + len(token)
+        cursor = len(new_text)
         self._input.selection = ft.TextSelection(base_offset=cursor, extent_offset=cursor)
         self._reset_input_choices()
         self.page.update()

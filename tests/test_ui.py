@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -59,6 +60,20 @@ class UiHelperTests(unittest.TestCase):
         )
         font.setPointSize(10)
         cls.app.setFont(font)
+
+    def test_desktop_theme_follows_hamlog_style_tokens(self) -> None:
+        """桌面端配色沿用 F HamLog：主色 #2F6FED、6px 圆角、深浅底色成对。"""
+        self.assertEqual(theme.ACCENT, "#2F6FED")
+        self.assertEqual(theme.ACCENT_HOVER, "#2A63D4")
+        self.assertEqual(theme.ACCENT_PRESSED, "#2356BA")
+        self.assertEqual(theme.RADIUS, 6)
+        self.assertEqual(theme.RADIUS_CARD, 6)
+        self.assertEqual(theme.BG, "#F3F3F3")
+        self.assertEqual(theme.SURFACE, "#FFFFFF")
+        self.assertEqual(theme.DARK_TOKENS["BG"], "#1E1E1E")
+        self.assertEqual(theme.DARK_TOKENS["SURFACE"], "#2D2D2D")
+        self.assertIn("background: #2D2D2D;", theme.DARK_QSS)
+        self.assertIn("selection-color: #FFFFFF;", theme.DARK_QSS)
 
     def test_normalize_variable_name(self) -> None:
         self.assertEqual(normalize_variable_name(" X "), "x")
@@ -377,26 +392,77 @@ class UiHelperTests(unittest.TestCase):
             set_library(original_library)
 
     def test_right_click_assignment_disables_invalid_variable_names(self) -> None:
-        window = MainWindow(mobile=True)
-        window.submit("U=6V,R=4Ω", remember=False)
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {storage.ENV_OVERRIDE: directory}):
+                window = MainWindow(mobile=True)
+                try:
+                    window.submit("U=6V,R=4Ω", remember=False)
 
-        def enter_name() -> None:
-            dialog = QApplication.activeModalWidget()
-            self.assertIsInstance(dialog, QDialog)
-            line_edit = dialog.findChild(QLineEdit)
-            button_box = dialog.findChild(QDialogButtonBox)
-            ok_button = button_box.button(QDialogButtonBox.Ok)
-            line_edit.setText("xy")
-            self.assertFalse(ok_button.isEnabled())
-            line_edit.setText("X")
-            self.assertTrue(ok_button.isEnabled())
-            ok_button.click()
+                    def enter_name() -> None:
+                        dialog = QApplication.activeModalWidget()
+                        self.assertIsInstance(dialog, QDialog)
+                        line_edit = dialog.findChild(QLineEdit)
+                        button_box = dialog.findChild(QDialogButtonBox)
+                        ok_button = button_box.button(QDialogButtonBox.Ok)
+                        line_edit.setText("xy")
+                        self.assertFalse(ok_button.isEnabled())
+                        line_edit.setText("X")
+                        self.assertTrue(ok_button.isEnabled())
+                        ok_button.click()
 
-        QTimer.singleShot(0, enter_name)
-        window.assign_current()
-        self.assertIn("x", window.assigned)
-        self.assertNotIn("xy", window.assigned)
-        window.close()
+                    QTimer.singleShot(0, enter_name)
+                    window.assign_current()
+                    self.assertIn("x", window.assigned)
+                    self.assertNotIn("xy", window.assigned)
+                finally:
+                    window.close()
+
+    def test_variables_are_saved_and_restored(self) -> None:
+        """字母变量和计算历史一样落盘到 assignments.json，重启后继续可用。"""
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {storage.ENV_OVERRIDE: directory}):
+                window = MainWindow(mobile=True)
+                try:
+                    window.add_variable(" X ", "2", "A")
+                    window.submit("y=1/2A", remember=False)
+                    self.assertIn("x", window.assigned)
+                    self.assertIn("y", window.assigned)
+                    path = Path(directory) / storage.ASSIGNMENTS_FILE
+                    self.assertTrue(path.exists(), "变量应写入用户目录")
+                    saved = json.loads(path.read_text(encoding="utf-8"))
+                    self.assertEqual([item["letter"] for item in saved], ["x", "y"])
+                    self.assertEqual(
+                        saved[0],
+                        {"letter": "x", "value_si": "2", "unit": "A", "dimension": "current"},
+                    )
+                    self.assertEqual(saved[1]["value_si"], "1/2")
+                finally:
+                    window.close()
+
+                restored = MainWindow(mobile=True)
+                try:
+                    self.assertEqual(set(restored.assigned), {"x", "y"})
+                    self.assertEqual(restored.assigned["x"].value_si, Fraction(2))
+                    self.assertEqual(restored.assigned["x"].unit, "A")
+                    self.assertEqual(restored.assigned["y"].value_si, Fraction(1, 2))
+                    restored.submit("x+y", remember=False)
+                    self.assertEqual(restored.results_panel.tree.topLevelItemCount() > 0, True)
+
+                    restored._remove_assignment("x")
+                finally:
+                    restored.close()
+
+                after_remove = MainWindow(mobile=True)
+                try:
+                    self.assertEqual(set(after_remove.assigned), {"y"}, "删除 x 后重启只剩 y")
+                    after_remove._clear_assignments()
+                finally:
+                    after_remove.close()
+                reopened = MainWindow(mobile=True)
+                try:
+                    self.assertEqual(reopened.assigned, {}, "清空后重启不再出现旧变量")
+                finally:
+                    reopened.close()
 
     def test_history_is_saved_and_restored(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -446,7 +512,7 @@ class UiHelperTests(unittest.TestCase):
 
                 try:
                     apply_theme(self.app, True)
-                    self.assertEqual(theme.color("ACCENT_SOFT"), "#1E3A52")
+                    self.assertEqual(theme.color("ACCENT_SOFT"), "#22355E")
                     self.assertLess(
                         QColor(render().pixel(20, 20)).lightness(),
                         100,
@@ -454,7 +520,7 @@ class UiHelperTests(unittest.TestCase):
                     )
                 finally:
                     apply_theme(self.app, False)
-                self.assertEqual(theme.color("ACCENT_SOFT"), "#E5F0FA")
+                self.assertEqual(theme.color("ACCENT_SOFT"), "#E6EEFD")
                 self.assertGreater(
                     QColor(render().pixel(20, 20)).lightness(),
                     200,

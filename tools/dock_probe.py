@@ -16,13 +16,13 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from physics_calc.core.library import Library, load_library, set_library  # noqa: E402
 from physics_calc.core.storage import read_bundled  # noqa: E402
 from physics_calc.ui.main_window import MainWindow  # noqa: E402
-from physics_calc.ui.theme import QSS  # noqa: E402
+from physics_calc.ui.theme import apply_theme  # noqa: E402
 
 
 def build() -> QApplication:
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
-    app.setStyleSheet(QSS)
+    apply_theme(app, False)
     try:
         library = load_library()
     except Exception:  # noqa: BLE001

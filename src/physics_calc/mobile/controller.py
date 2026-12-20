@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 
 from ..core import storage
+from ..core.assignments import load_assignments, save_assignments
 from ..core.command import (
     Ambiguity,
     Assignment,
@@ -103,7 +104,8 @@ class SubmitResult:
 
 class MobileController:
     def __init__(self) -> None:
-        self.assigned: dict[str, Assignment] = {}
+        # 与计算历史一样从本地恢复上次的字母变量，重启后仍可直接引用
+        self.assigned: dict[str, Assignment] = load_assignments()
         self.choices: dict[int, str] = {}
         self.preferred: dict[str, str] = {}
         self.last_text = ""
@@ -162,6 +164,7 @@ class MobileController:
         assignments_changed = False
         if command.variables and not outcome.error:
             self.assigned.update(command.variables)
+            save_assignments(self.assigned)
             assignments_changed = True
         history_changed = False
         if not outcome.error and remember and raw:
@@ -219,6 +222,7 @@ class MobileController:
         self.assigned[normalized] = Assignment(
             normalized, row.value_si, unit=row.unit, dimension=row.dimension
         )
+        save_assignments(self.assigned)
         unit = f" {row.unit}" if row.unit else ""
         return True, f"已将 {normalized} 设为 {row.decimal}{unit}；在输入中引用该字母时生效。"
 
@@ -263,6 +267,7 @@ class MobileController:
             unit=unit,
             dimension=dimension,
         )
+        save_assignments(self.assigned)
         suffix = f" {unit}" if unit else ""
         return True, f"已设 {normalized} = {format_decimal(value)}{suffix}。"
 
@@ -291,6 +296,7 @@ class MobileController:
 
     def remove_assignment(self, letter: str) -> str:
         if self.assigned.pop(letter, None) is not None:
+            save_assignments(self.assigned)
             return f"已删除赋值 {letter}。"
         return ""
 
@@ -298,6 +304,7 @@ class MobileController:
         if not self.assigned:
             return ""
         self.assigned.clear()
+        save_assignments(self.assigned)
         return "已清空全部赋值。"
 
     # -- 公式插入 ---------------------------------------------------------

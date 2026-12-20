@@ -1,40 +1,52 @@
-"""扁平紧凑的主题：灰底、白输入框、1px 细边、3px 圆角。
+"""桌面端扁平紧凑的主题，观感参考 F HamLog（D:/F-Dev/BIG/F_HamLog）。
 
-风格和 HamLog 的设置页保持一致：不自绘阴影、不做大圆角，
-只把 Fusion 的凹陷边框换成细线，强调色统一用一个蓝。
+底色 / 白输入框 / 1px 细边 / 6px 圆角，强调色统一用 HamLog 的 #2F6FED，
+选中项和主按钮走同一个蓝；深浅两套只换颜色、不改尺寸和布局。
+色值对齐 HamLog 的调色板：浅色 BG #F3F3F3、SURFACE #FFFFFF，
+深色 BG #1E1E1E、SURFACE #2D2D2D，错误红浅色 #C0392B、深色 #FF8080。
+文档里的 QSS 只是换色，控件行为仍与原来一致。
 """
 
 from __future__ import annotations
 
 import os
+import re
+import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import (
+    QApplication,
+    QMenu,
+    QMenuBar,
+    QStyleFactory,
+)
 
 # -- 颜色令牌 ---------------------------------------------------------------
-BG = "#F3F3F3"            # 画布底色
-SURFACE = "#FFFFFF"       # 输入框 / 表格的白底
-HOVER = "#F7F7F7"
-PRESSED = "#EFEFEF"
-BORDER = "#C6C6C6"        # 常规细边
-BORDER_SOFT = "#DCDCDC"   # 更淡的分隔线
-BORDER_STRONG = "#A9A9A9"
+BG = "#F3F3F3"            # 画布底色（HamLog 浅色 Window）
+SURFACE = "#FFFFFF"       # 输入框 / 表格的白底（HamLog Base）
+HOVER = "#F0F0F0"
+PRESSED = "#E7E7E7"
+BORDER = "#C8C8C8"        # 常规细边
+BORDER_SOFT = "#E3E3E3"   # 更淡的分隔线
+BORDER_STRONG = "#A6A6A6"
 TEXT = "#1A1A1A"
-MUTED = "#6A6A6A"
-ACCENT = "#0067C0"        # WinUI 蓝
-ACCENT_HOVER = "#0078D4"
-ACCENT_PRESSED = "#005A9E"
-ACCENT_SOFT = "#E5F0FA"
-SEL = "#CCE4F7"           # 选中行的浅蓝
-ALT = "#FAFAFA"
-WARN = "#C42B1C"
-WARN_SOFT = "#FDE7E9"
+MUTED = "#555555"         # HamLog 的次要文字色（正文向底色混 35%）
+ACCENT = "#2F6FED"        # HamLog 主色
+ACCENT_HOVER = "#2A63D4"
+ACCENT_PRESSED = "#2356BA"
+ACCENT_SOFT = "#E6EEFD"   # 选中历史卡片的淡蓝底
+SEL = "#2F6FED"           # 列表 / 表格选中行：蓝底白字（同 HamLog Highlight）
+SEL_TEXT = "#FFFFFF"
+LINK = "#0066CC"          # HamLog 浅色 Link 角色
+ALT = "#F7F7F7"
+WARN = "#C0392B"          # HamLog 浅色警告红
+WARN_SOFT = "#FBEAE8"
 OK = "#0F7B0F"
 
-#: 圆角（只有输入框、按钮、卡片面用得到）
-RADIUS_CARD = 4
-RADIUS = 3
+#: 圆角（输入框、按钮、卡片统一 6px，取自 HamLog 主按钮）
+RADIUS_CARD = 6
+RADIUS = 6
 
 #: QPalette 用的同一套颜色令牌：浅色 / 深色各一份。
 LIGHT_TOKENS = {
@@ -50,13 +62,13 @@ LIGHT_TOKENS = {
 }
 
 DARK_TOKENS = {
-    "BG": "#1B1B1B",
-    "SURFACE": "#242424",
-    "ALT": "#202020",
-    "TEXT": "#F3F3F3",
-    "MUTED": "#A8A8A8",
-    "ACCENT": "#4DA3FF",
-    "DISABLED": "#7A7A7A",
+    "BG": "#1E1E1E",
+    "SURFACE": "#2D2D2D",
+    "ALT": "#262626",
+    "TEXT": "#FFFFFF",
+    "MUTED": "#B0B0B0",
+    "ACCENT": ACCENT,
+    "DISABLED": "#7F7F7F",
     "TOOLTIP_BG": "#2B2B2B",
     "TOOLTIP_TEXT": "#FFFFFF",
 }
@@ -170,7 +182,7 @@ QComboBox QAbstractItemView {{
     padding: 2px;
     outline: none;
     selection-background-color: {SEL};
-    selection-color: {TEXT};
+    selection-color: {SEL_TEXT};
 }}
 
 /* -- 按钮 ------------------------------------------------------------- */
@@ -306,7 +318,7 @@ QTreeWidget, QTreeView, QTableWidget, QListWidget {{
     outline: none;
     alternate-background-color: {ALT};
     selection-background-color: {SEL};
-    selection-color: {TEXT};
+    selection-color: {SEL_TEXT};
 }}
 QTreeWidget::item, QTableWidget::item, QListWidget::item {{
     padding: 2px 4px;
@@ -317,7 +329,7 @@ QTreeWidget::item:hover, QTableWidget::item:hover, QListWidget::item:hover {{
 }}
 QTreeWidget::item:selected, QTableWidget::item:selected, QListWidget::item:selected {{
     background: {SEL};
-    color: {TEXT};
+    color: {SEL_TEXT};
 }}
 QHeaderView {{
     background: transparent;
@@ -378,43 +390,8 @@ QWidget#KeyboardSpacer {{
 }}
 
 /* -- 菜单 / 状态栏 ----------------------------------------------------- */
-QMenuBar {{
-    background: transparent;
-    color: {TEXT};
-    padding: 1px 4px;
-}}
-QMenuBar::item {{
-    background: transparent;
-    padding: 3px 9px;
-    border-radius: {RADIUS}px;
-}}
-QMenuBar::item:selected {{
-    background: #E5E5E5;
-}}
-QMenuBar::item:pressed {{
-    background: #DBDBDB;
-}}
-QMenu {{
-    background: {SURFACE};
-    border: 1px solid {BORDER};
-    padding: 3px;
-}}
-QMenu::item {{
-    padding: 4px 26px 4px 10px;
-    color: {TEXT};
-}}
-QMenu::item:selected {{
-    background: {SEL};
-    color: {TEXT};
-}}
-QMenu::item:disabled {{
-    color: #9A9A9A;
-}}
-QMenu::separator {{
-    height: 1px;
-    background: {BORDER_SOFT};
-    margin: 4px 6px;
-}}
+/* 菜单栏和下拉菜单不写 QSS：由代码切到系统原生 windows11 风格，
+   和 F_HamLog 的圆角浅灰菜单、无框对勾保持一致（见 _NativeMenuFilter）。 */
 QStatusBar {{
     background: transparent;
     color: {MUTED};
@@ -480,10 +457,10 @@ QLabel#SettingsKey {{
     color: {TEXT};
 }}
 QLabel#Link {{
-    color: {ACCENT};
+    color: {LINK};
 }}
 QLabel#Link a {{
-    color: {ACCENT};
+    color: {LINK};
     text-decoration: none;
 }}
 QLabel#CopiedHint {{
@@ -562,28 +539,44 @@ QAbstractScrollArea::corner {{
 
 # -- 深色主题 ---------------------------------------------------------------
 # 直接从浅色 QSS 做语义替换，保证两套样式的控件尺寸、边距、交互状态完全一致，
-# 只有颜色不同。#FFFFFF 单独处理：它既用作白底，也用作主按钮上的白字，
-# 后者在深色主题下仍要保持白色。
+# 只有颜色不同。用单遍正则替换：映射的「新值」和别的「旧值」撞色时不会被连锁换掉。
+# 主色蓝在深浅两套里都保持 #2F6FED（和 HamLog 的主按钮一致）。
+# #FFFFFF 单独处理：它既用作白底（深色改 #2D2D2D），也用作主按钮 / 选中项上的
+# 白字，后者在深色主题下仍要保持白色。
 _DARK_QSS_REPLACEMENTS = {
-    "#F3F3F3": "#1B1B1B", "#FAFAFA": "#202020",
-    "#F7F7F7": "#2A2A2A", "#EFEFEF": "#333333",
-    "#C6C6C6": "#3C3C3C", "#DCDCDC": "#333333", "#A9A9A9": "#5A5A5A",
-    "#1A1A1A": "#F3F3F3", "#6A6A6A": "#A8A8A8", "#9A9A9A": "#7A7A7A",
-    "#8A8A8A": "#9A9A9A",
-    "#0067C0": "#4DA3FF", "#0078D4": "#6CB6FF", "#005A9E": "#3D8CE0",
-    "#E5F0FA": "#1E3A52", "#CCE4F7": "#264D73",
-    "#C42B1C": "#FF6B5B", "#FDE7E9": "#4A1F1F", "#0F7B0F": "#5FD35F",
-    "#E5E5E5": "#2E2E2E", "#DBDBDB": "#3A3A3A", "#DADADA": "#333333",
-    "#F2F2F2": "#2A2A2A", "#E9E9E9": "#2E2E2E",
-    "#C9C9C9": "#4A4A4A", "#B0B0B0": "#5F5F5F",
+    "#F3F3F3": "#1E1E1E",   # BG
+    "#F7F7F7": "#262626",   # ALT
+    "#F0F0F0": "#333333",   # HOVER
+    "#E7E7E7": "#3A3A3A",   # PRESSED
+    "#C8C8C8": "#474747",   # BORDER
+    "#E3E3E3": "#3A3A3A",   # BORDER_SOFT
+    "#A6A6A6": "#5E5E5E",   # BORDER_STRONG
+    "#1A1A1A": "#FFFFFF",   # TEXT
+    "#555555": "#B0B0B0",   # MUTED
+    "#0066CC": "#6AA6FF",   # LINK
+    "#9A9A9A": "#7F7F7F",   # DISABLED
+    "#8A8A8A": "#9A9A9A",   # HistoryEmpty
+    "#E6EEFD": "#22355E",   # ACCENT_SOFT
+    "#C0392B": "#FF8080",   # WARN
+    "#FBEAE8": "#4A2222",   # WARN_SOFT
+    "#0F7B0F": "#5FD35F",   # OK
+    "#DADADA": "#333333",
+    "#F2F2F2": "#2A2A2A",
+    "#E9E9E9": "#2E2E2E",
+    "#C9C9C9": "#4A4A4A",
+    "#B0B0B0": "#5F5F5F",   # 滚动条滑块悬停
 }
+
+_DARK_QSS_PATTERN = re.compile(
+    "|".join(re.escape(token) for token in _DARK_QSS_REPLACEMENTS)
+)
 
 
 def _build_dark_qss() -> str:
-    qss = QSS
-    for old, new in _DARK_QSS_REPLACEMENTS.items():
-        qss = qss.replace(old, new)
-    return qss.replace("background: #FFFFFF;", "background: #242424;")
+    qss = _DARK_QSS_PATTERN.sub(
+        lambda match: _DARK_QSS_REPLACEMENTS[match.group(0)], QSS
+    )
+    return qss.replace("background: #FFFFFF;", "background: #2D2D2D;")
 
 
 DARK_QSS = _build_dark_qss()
@@ -599,8 +592,16 @@ _CUSTOM_COLORS = {
     )
 }
 _DARK_COLORS = {
-    key: "#242424" if value == "#FFFFFF" else _DARK_QSS_REPLACEMENTS.get(value, value)
-    for key, value in _CUSTOM_COLORS.items()
+    "TEXT": DARK_TOKENS["TEXT"],
+    "MUTED": DARK_TOKENS["MUTED"],
+    "ACCENT": DARK_TOKENS["ACCENT"],
+    "ACCENT_SOFT": _DARK_QSS_REPLACEMENTS["#E6EEFD"],
+    "WARN": _DARK_QSS_REPLACEMENTS["#C0392B"],
+    "WARN_SOFT": _DARK_QSS_REPLACEMENTS["#FBEAE8"],
+    "HOVER": _DARK_QSS_REPLACEMENTS["#F0F0F0"],
+    "SURFACE": DARK_TOKENS["SURFACE"],
+    "BORDER": _DARK_QSS_REPLACEMENTS["#C8C8C8"],
+    "BORDER_SOFT": _DARK_QSS_REPLACEMENTS["#E3E3E3"],
 }
 _CURRENT_COLORS = _CUSTOM_COLORS
 
@@ -650,10 +651,69 @@ def dark_from_scheme(scheme) -> bool:
     return system_dark()
 
 
+# -- 菜单栏 / 下拉菜单：系统原生风格 -----------------------------------------
+# F_HamLog 没有给菜单写样式，菜单（含右键菜单）直接用 Windows 11 原生观感：
+# 浅灰圆角面板、带阴影、对勾没有方框、悬停是圆角浅灰条。本程序整体用
+# Fusion 画控件，所以只为 QMenuBar / QMenu 单独套上 windows11 样式；
+# 其它控件不受影响，深浅色仍由调色板控制。
+def _round_menu_corners(widget) -> None:
+    """让菜单弹窗在 Windows 11 下也有原生圆角和 DWM 阴影。
+
+    应用整体是 Fusion 样式，只有菜单套了 windows11；Qt 只在应用级为该样式
+    打开圆角，所以这里直接给弹出菜单的窗口设 ``DWMWA_WINDOW_CORNER_PREFERENCE``。
+    其它系统或旧版 Windows 不支持时静默跳过。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        preference = ctypes.c_int(2)  # DWMWCP_ROUND
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(int(widget.winId())),
+            33,  # DWMWA_WINDOW_CORNER_PREFERENCE
+            ctypes.byref(preference),
+            ctypes.sizeof(preference),
+        )
+    except Exception:  # noqa: BLE001  拿不到窗口句柄或系统不支持就保持方形
+        pass
+
+
+class _NativeMenuFilter(QObject):
+    """菜单和菜单栏首次显示 / 抛光前切到原生样式。"""
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if event.type() in (QEvent.Polish, QEvent.Show) and isinstance(
+            watched, (QMenu, QMenuBar)
+        ):
+            if not watched.property("nativeMenuStyle"):
+                # 先打标记再换样式：setStyle 会再次触发 Polish，避免递归
+                watched.setProperty("nativeMenuStyle", True)
+                for name in ("windows11", "windowsvista"):
+                    style = QStyleFactory.create(name)
+                    if style is not None:
+                        watched.setStyle(style)
+                        # 样式对象挂在菜单下面，随菜单一起销毁，不在模块里留全局引用
+                        style.setParent(watched)
+                        break
+            if event.type() == QEvent.Show and isinstance(watched, QMenu):
+                _round_menu_corners(watched)
+        return False
+
+
+def _install_menu_style(app: QApplication) -> None:
+    if app.property("nativeMenuFilter"):
+        return
+    app.installEventFilter(_NativeMenuFilter(app))
+    app.setProperty("nativeMenuFilter", True)
+
+
 def apply_theme(app: QApplication, dark: bool) -> bool:
     """一次换掉调色板、样式表和自绘颜色；尺寸规则不变，只换颜色。"""
     global _CURRENT_COLORS
     _CURRENT_COLORS = _DARK_COLORS if dark else _CUSTOM_COLORS
     app.setPalette(palette(dark))
     app.setStyleSheet(stylesheet(dark))
+    _install_menu_style(app)
     return dark
