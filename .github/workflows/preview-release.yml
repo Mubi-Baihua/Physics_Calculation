@@ -76,6 +76,7 @@ jobs:
       - name: 生成发布说明（上次 Preview 发布以来的全部提交与提交人）
         run: |
           set -euo pipefail
+          # 只匹配 Preview 标签，与正式版标签 v* 互不干扰
           prev="$(git describe --tags --abbrev=0 --match 'Preview-v*' HEAD 2>/dev/null || true)"
           label="${VERSION#Preview}"
           label="${label# }"
@@ -93,9 +94,16 @@ jobs:
               range="HEAD"
             fi
             echo
-            git log ${range} --no-merges --reverse --date=short \
-              --pretty=format:'- %s（提交人：%an，%ad）'
-            echo
+          } > release_notes.md
+          # 排除自动生成的版本号提交（chore(release): ... [skip ci]），它不属于用户可见的更新
+          commits="$(git log ${range} --no-merges --reverse --date=short \
+            --pretty=format:'- %s（提交人：%an，%ad）' | grep -v '^- chore(release):' || true)"
+          if [ -n "$commits" ]; then
+            printf '%s\n' "$commits" >> release_notes.md
+          else
+            echo "- 自上一次 Preview 发布以来没有新的功能或修复提交" >> release_notes.md
+          fi
+          {
             echo
             echo "## 安装包"
             echo
@@ -103,14 +111,14 @@ jobs:
             echo "- Android：\`PhysicsCalculation-${slug}-arm64-v8a.apk\`"
             echo
             echo "在 Preview 版程序「设置 → 检查更新」中可直接下载并安装新版本。"
-          } > release_notes.md
+          } >> release_notes.md
           echo "----- release_notes.md -----"
           cat release_notes.md
 
       - name: 上传发布说明
         uses: actions/upload-artifact@v4
         with:
-          name: release-notes
+          name: release-notes-preview
           path: release_notes.md
           retention-days: 7
 
@@ -132,19 +140,19 @@ jobs:
       - name: 下载 Windows 安装包
         uses: actions/download-artifact@v4
         with:
-          name: PhysicsCalculation-Windows-Setup
+          name: PhysicsCalculation-Windows-Setup-preview
           path: dist/windows
 
       - name: 下载 Android APK
         uses: actions/download-artifact@v4
         with:
-          name: PhysicsCalculation-Android-APK
+          name: PhysicsCalculation-Android-APK-preview
           path: dist/android
 
       - name: 下载发布说明
         uses: actions/download-artifact@v4
         with:
-          name: release-notes
+          name: release-notes-preview
           path: dist/notes
 
       - name: 创建 Preview Release 并上传安装包
@@ -156,14 +164,27 @@ jobs:
           COMMIT: ${{ needs.prepare.outputs.commit }}
         run: |
           set -euo pipefail
-          files=()
-          while IFS= read -r -d '' f; do files+=("$f"); done < <(
-            find dist/windows dist/android -type f \( -name '*.exe' -o -name '*.apk' \) -print0
-          )
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::没有可上传的安装包"
+          # 只接受本次 Preview 渠道自己的产物：文件名必须是 Preview 命名的安装包
+          label="${VERSION#Preview}"
+          label="${label# }"
+          slug="${VERSION// /-}"
+          exe="Physics Calculation Preview ${label} setup.exe"
+          apk="PhysicsCalculation-${slug}-arm64-v8a.apk"
+          if [ ! -f "dist/windows/${exe}" ]; then
+            echo "::error::没有找到 Preview Windows 安装包：${exe}"
+            ls -l dist/windows || true
             exit 1
           fi
+          if [ ! -f "dist/android/${apk}" ]; then
+            echo "::error::没有找到 Preview Android 安装包：${apk}"
+            ls -l dist/android || true
+            exit 1
+          fi
+          if ! grep -q '^> Preview 预览版本' dist/notes/release_notes.md; then
+            echo "::error::发布说明不是 Preview 的，不能用于 Preview 发布"
+            exit 1
+          fi
+          files=("dist/windows/${exe}" "dist/android/${apk}")
           printf '将上传：\n%s\n' "${files[@]}"
           gh release create "${TAG}" "${files[@]}" \
             --target "${COMMIT}" \
