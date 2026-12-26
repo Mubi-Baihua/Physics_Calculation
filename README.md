@@ -247,11 +247,11 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 
 | target | 产物 |
 | --- | --- |
-| `windows` | `PhysicsCalculation-Windows-Setup` 里的 `Physics Calculation <版本> setup.exe` |
-| `android` | `PhysicsCalculation-Android-APK` 里的 `PhysicsCalculation-<版本>-arm64-v8a.apk` |
+| `windows` | `PhysicsCalculation-Windows-Setup-<channel>` 里的 `Physics Calculation [Preview ]<版本> setup.exe` |
+| `android` | `PhysicsCalculation-Android-APK-<channel>` 里的 `PhysicsCalculation-[Preview-]<版本>-arm64-v8a.apk` |
 | `both` | 两个作业并行跑，互不影响：一个失败不会连累另一个 |
 
-流程只上传 Artifact，**不发 Release、不写回分支**。版本号取自 `src/physics_calc/__init__.py` 的 `__version__`，改完再点 Run workflow 即可。打包工作流还有两个版本输入：`pyside_version`（Windows 用，默认 `6.12.1`）和 `flet_version`（Android 用，默认 `1.1.4`），以及 `channel`（`release` 正式版 / `preview` 预览版）。
+流程只上传 Artifact，**不发 Release、不写回分支**。版本号取自 `src/physics_calc/__init__.py` 的 `__version__`，改完再点 Run workflow 即可。打包工作流还有两个版本输入：`pyside_version`（Windows 用，默认 `6.12.1`）和 `flet_version`（Android 用，默认 `1.1.4`），以及 `channel`（`release` 正式版 / `preview` 预览版）；Artifact 名末尾会带 `-release` / `-preview` 后缀，避免正式版与 Preview 同步发布时同名产物互相覆盖。
 
 ## 在线更新与 Release
 
@@ -274,7 +274,7 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 
 1. 正式版运行 `tools/next_version.py --apply` 生成新版本号并写回 `src/physics_calc/__init__.py`：形如 `1.0.2651.1`，前两段取自源码里的 `主.次`，第三段 `2651` 是两位年份 `26` + 两位 ISO 周数 `51`，第四段 `1` 是本周第几个版本（根据已有 `v*` 标签自动递增）；
 2. Preview 版运行 `tools/next_version.py --preview` 按精确年月日时分（北京时间）生成版本号，形如 `Preview 1.0.2612201418`（前两段同样取自当前 `主.次`，`2612201418` 为 `YYMMDDHHmm`）；**Preview 版本号不写回代码分支**，只通过 `build.yml` 的临时版本输入注入到本次构建的工作区，对应标签为 `Preview-v1.0.2612201418`；
-3. 发布说明由「上一次同渠道 Release 标签到本次提交」之间的全部 Git 提交生成，包含提交标题、提交人与日期；
+3. 发布说明按渠道各自计算：正式版取「上一次正式版标签 `v*` 到本次提交」，Preview 取「上一次 Preview 标签 `Preview-v*` 到本次提交」，包含提交标题、提交人与日期（自动生成的 `chore(release)` 版本号提交不计入）；
 4. 正式版提交版本号（带 `[skip ci]`）并打 `v<版本>` 标签；Preview 版不提交、不推送分支，只在发布时把 `Preview-v<版本>` 标签指向当前提交；两者都复用 `build.yml` 对应 `channel` 打出 Windows 安装包与 Android APK，一起作为 Release 资产上传；
 5. 正式版以普通 Release 发布并标记 Latest；Preview 版以 GitHub 预发布（`--prerelease`，不占 Latest）发布。
 

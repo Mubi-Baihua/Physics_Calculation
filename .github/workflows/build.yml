@@ -10,8 +10,10 @@ name: 打包 Physics Calculation
 #   version        可选：临时覆盖 __version__（仅工作区，不提交；Preview 发布用它注入时间戳版本）
 #
 # 产物只有 Actions 里的 Artifact，不发 Release、不写回仓库分支：
-#   PhysicsCalculation-Windows-Setup   → Physics Calculation <版本> setup.exe
-#   PhysicsCalculation-Android-APK     → PhysicsCalculation-<版本>-arm64-v8a.apk
+#   PhysicsCalculation-Windows-Setup-<channel>   → Physics Calculation [Preview ]<版本> setup.exe
+#   PhysicsCalculation-Android-APK-<channel>     → PhysicsCalculation-[Preview-]<版本>-arm64-v8a.apk
+# 产物名一定带上 channel 后缀：release.yml 会同步调用 Preview 发布，两个渠道的
+# 打包 job 在同一个 workflow run 里并行，Artifact 名重复会互相覆盖 / 被对方误取。
 #
 # 两个作业之间没有 needs 关系，也不共享 fail-fast：
 #   Windows 失败不会阻止 Android，Android 失败也不会让 Windows 的安装包消失。
@@ -271,7 +273,7 @@ jobs:
       - name: 上传安装包
         uses: actions/upload-artifact@v4
         with:
-          name: PhysicsCalculation-Windows-Setup
+          name: PhysicsCalculation-Windows-Setup-${{ inputs.channel }}
           path: release/*.exe
           if-no-files-found: error
           retention-days: 30
@@ -465,7 +467,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PhysicsCalculation-Android-APK
+          name: PhysicsCalculation-Android-APK-${{ inputs.channel }}
           path: |
             release_android/*.apk
             build_android.log

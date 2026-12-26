@@ -2,7 +2,8 @@
 #   1. 检出全部代码与历史标签，按 tools/next_version.py 规则生成新版本号
 #      （主.次 取自 __init__.py，第三段为两位年份+两位周数，第四段为周内序号），
 #      写回 src/physics_calc/__init__.py 并提交、打 tag；
-#   2. 发布说明取自「上一次发布 tag 到本次提交」之间的全部 Git 提交与提交人；
+#   2. 发布说明取自「上一次正式版 tag（v*）到本次提交」之间的全部 Git 提交与提交人，
+#      不会混入 Preview 的标签或说明；
 #   3. 复用 build.yml 打出 Windows 安装包与 Android APK，一起挂到 Release 上，
 #      客户端检查更新时从这里读取版本、更新说明与安装包；
 #   4. 手动触发时可选择是否同步发布 Preview 版本（默认 true）：打开时并行调用
@@ -62,24 +63,32 @@ jobs:
           echo "TAG=${tag}" >> "$GITHUB_ENV"
           git --no-pager diff -- src/physics_calc/__init__.py
 
-      - name: 生成发布说明（上次发布以来的全部提交与提交人）
+      - name: 生成发布说明（上次正式版发布以来的全部提交与提交人）
         run: |
           set -euo pipefail
+          # 只匹配正式版标签 v*，Preview 标签（Preview-v*）不参与本说明的范围计算
           prev="$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)"
           {
             echo "## 更新内容"
             echo
             if [ -n "$prev" ]; then
-              echo "自上一次发布 \`${prev}\` 以来的提交："
+              echo "自上一次正式版发布 \`${prev}\` 以来的提交："
               range="${prev}..HEAD"
             else
-              echo "首次发布，包含以下提交："
+              echo "首次正式发布，包含以下提交："
               range="HEAD"
             fi
             echo
-            git log ${range} --no-merges --reverse --date=short \
-              --pretty=format:'- %s（提交人：%an，%ad）'
-            echo
+          } > release_notes.md
+          # 排除自动生成的版本号提交（chore(release): ... [skip ci]），它不属于用户可见的更新
+          commits="$(git log ${range} --no-merges --reverse --date=short \
+            --pretty=format:'- %s（提交人：%an，%ad）' | grep -v '^- chore(release):' || true)"
+          if [ -n "$commits" ]; then
+            printf '%s\n' "$commits" >> release_notes.md
+          else
+            echo "- 本次没有新的功能或修复提交" >> release_notes.md
+          fi
+          {
             echo
             echo "## 安装包"
             echo
@@ -87,14 +96,14 @@ jobs:
             echo "- Android：\`PhysicsCalculation-${VERSION}-arm64-v8a.apk\`"
             echo
             echo "在程序「设置 → 检查更新」中可直接下载并安装新版本。"
-          } > release_notes.md
+          } >> release_notes.md
           echo "----- release_notes.md -----"
           cat release_notes.md
 
       - name: 上传发布说明
         uses: actions/upload-artifact@v4
         with:
-          name: release-notes
+          name: release-notes-release
           path: release_notes.md
           retention-days: 7
 
@@ -134,19 +143,19 @@ jobs:
       - name: 下载 Windows 安装包
         uses: actions/download-artifact@v4
         with:
-          name: PhysicsCalculation-Windows-Setup
+          name: PhysicsCalculation-Windows-Setup-release
           path: dist/windows
 
       - name: 下载 Android APK
         uses: actions/download-artifact@v4
         with:
-          name: PhysicsCalculation-Android-APK
+          name: PhysicsCalculation-Android-APK-release
           path: dist/android
 
       - name: 下载发布说明
         uses: actions/download-artifact@v4
         with:
-          name: release-notes
+          name: release-notes-release
           path: dist/notes
 
       - name: 创建 Release 并上传安装包
@@ -157,14 +166,25 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          files=()
-          while IFS= read -r -d '' f; do files+=("$f"); done < <(
-            find dist/windows dist/android -type f \( -name '*.exe' -o -name '*.apk' \) -print0
-          )
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::没有可上传的安装包"
+          # 只接受本次正式版渠道自己的产物：文件名必须与正式版版本号严格对应，
+          # 防止误把 Preview 的安装包或说明发布到正式版 Release。
+          exe="Physics Calculation ${VERSION} setup.exe"
+          apk="PhysicsCalculation-${VERSION}-arm64-v8a.apk"
+          if [ ! -f "dist/windows/${exe}" ]; then
+            echo "::error::没有找到正式版 Windows 安装包：${exe}"
+            ls -l dist/windows || true
             exit 1
           fi
+          if [ ! -f "dist/android/${apk}" ]; then
+            echo "::error::没有找到正式版 Android 安装包：${apk}"
+            ls -l dist/android || true
+            exit 1
+          fi
+          if grep -q '^> Preview 预览版本' dist/notes/release_notes.md; then
+            echo "::error::发布说明是 Preview 的，不能用于正式版"
+            exit 1
+          fi
+          files=("dist/windows/${exe}" "dist/android/${apk}")
           printf '将上传：\n%s\n' "${files[@]}"
           gh release create "${TAG}" "${files[@]}" \
             --title "Physics Calculation ${VERSION}" \
