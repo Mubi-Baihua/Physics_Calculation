@@ -39,7 +39,11 @@
     { "symbol": "q", "name": "热值", "dimension": "heat_value" },
 
     { "symbol": "I", "name": "电流", "dimension": "current" },
+    { "symbol": "I1", "name": "电流 I₁", "dimension": "current" },
+    { "symbol": "I2", "name": "电流 I₂", "dimension": "current" },
     { "symbol": "U", "name": "电压", "dimension": "voltage" },
+    { "symbol": "U1", "name": "电压 U₁", "dimension": "voltage" },
+    { "symbol": "U2", "name": "电压 U₂", "dimension": "voltage" },
     { "symbol": "R", "name": "电阻", "dimension": "resistance" },
     { "symbol": "R1", "name": "电阻 R₁", "dimension": "resistance" },
     { "symbol": "R2", "name": "电阻 R₂", "dimension": "resistance" },

@@ -1169,7 +1169,7 @@ def _run_calc(
             continue
         known[symbol] = value
 
-    chain = solve_chain(known, preferred=preferred)
+    chain = solve_chain(known, preferred=preferred, targets=command.targets)
     rows: list[ResultRow] = []
     warnings: list[str] = []
     library = get_library()

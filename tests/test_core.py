@@ -90,6 +90,45 @@ def test_chain() -> None:
     check(solve_chain({"m": F(2), "g": F(10)}).env["G"] == 20, "重力")
 
 
+def test_circuit_formulas() -> None:
+    names = {formula.name for formula in get_library().formulas}
+    for name in ("串联电压", "并联电压", "串联电流", "并联电流"):
+        check(name in names, f"公式库包含{name}")
+
+    series_voltage = {
+        row.symbol: row.value
+        for row in run_command(parse_command("U1=2V,U2=3V,=U")).rows
+    }
+    check(series_voltage.get("U") == F(5), "串联电压 U = U1 + U2")
+
+    parallel_voltage = {
+        row.symbol: row.value
+        for row in run_command(parse_command("U1=3V,=U")).rows
+    }
+    check(
+        parallel_voltage.get("U") == 3 and parallel_voltage.get("U2") == 3,
+        "并联电压 U = U1 = U2",
+    )
+
+    series_current = {
+        row.symbol: row.value
+        for row in run_command(parse_command("I1=0.2A,=I")).rows
+    }
+    check(
+        series_current.get("I") == F(1, 5) and series_current.get("I2") == F(1, 5),
+        "串联电流 I = I1 = I2",
+    )
+
+    parallel_current = {
+        row.symbol: row.value
+        for row in run_command(parse_command("I1=0.2A,I2=0.3A,=I")).rows
+    }
+    check(parallel_current.get("I") == F(1, 2), "并联电流 I = I1 + I2")
+
+    simple = {row.symbol for row in run_command(parse_command("U=6V,R=4Ω")).rows}
+    check(not ({"U1", "U2", "I1", "I2"} & simple), "单个电阻题不会推出支路量")
+
+
 def test_library_roundtrip() -> None:
     library = get_library()
     again = Library.from_dicts(*library.to_dicts())
@@ -320,6 +359,7 @@ def main() -> int:
         test_units,
         test_equations,
         test_chain,
+        test_circuit_formulas,
         test_library_roundtrip,
         test_command,
         test_inequality,

@@ -10,7 +10,13 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import __version__
 from .core import storage, updater
-from .core.library import Library, LibraryError, load_library, set_library
+from .core.library import (
+    Library,
+    LibraryError,
+    ensure_circuit_formulas,
+    load_library,
+    set_library,
+)
 from .core.storage import read_bundled
 from .ui.main_window import MainWindow
 from .ui.theme import apply_theme, dark_from_scheme, system_dark
@@ -82,6 +88,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
     set_library(library)
+    # 启动时检查串并联电路的电压/电流公式，旧数据里缺少就自动补上
+    added_formulas = ensure_circuit_formulas()
     if problem:
         QMessageBox.warning(
             None,
@@ -92,5 +100,9 @@ def main(argv: list[str] | None = None) -> int:
 
     window = MainWindow(mobile=True if mobile else None)
     window.show()
+    if added_formulas:
+        window.statusBar().showMessage(
+            "已自动补充公式：" + "、".join(added_formulas), 10000
+        )
     window.auto_check_updates()
     return app.exec()

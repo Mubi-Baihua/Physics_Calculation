@@ -304,14 +304,22 @@ def parse_expression(text: str):
     return _Parser(tokens, text).parse()
 
 
-def parse_equation(text: str) -> tuple[object, object]:
+def parse_equation_sides(text: str) -> list:
+    """把 ``A = B = C`` 拆成等号连接的各个表达式节点。"""
     source = normalize(text)
-    if source.count("=") != 1:
+    if "=" not in source:
         raise ParseError("方程需要且只能包含一个等号")
-    left, right = source.split("=")
-    if not left or not right:
+    parts = source.split("=")
+    if any(not part for part in parts):
         raise ParseError("等号两侧都不能为空")
-    return _Parser(tokenize(left), text).parse(), _Parser(tokenize(right), text).parse()
+    return [_Parser(tokenize(part), text).parse() for part in parts]
+
+
+def parse_equation(text: str) -> tuple[object, object]:
+    sides = parse_equation_sides(text)
+    if len(sides) != 2:
+        raise ParseError("方程需要且只能包含一个等号")
+    return sides[0], sides[1]
 
 
 def variables(node) -> list[str]:

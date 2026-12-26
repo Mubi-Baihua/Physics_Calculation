@@ -36,6 +36,10 @@
     { "name": "电功率（电压电阻）", "category": "电学", "equation": "P = U^2 / R", "note": "纯电阻电路" },
     { "name": "焦耳定律", "category": "电学", "equation": "Q = I^2 * R * t", "note": "电流通过导体产生的热量" },
     { "name": "串联电阻", "category": "电学", "equation": "R = R1 + R2", "note": "串联总电阻等于各电阻之和" },
-    { "name": "并联电阻", "category": "电学", "equation": "R = (R1 * R2)/(R1 + R2)", "note": "并联总电阻小于任一支路电阻" }
+    { "name": "并联电阻", "category": "电学", "equation": "R = (R1 * R2)/(R1 + R2)", "note": "并联总电阻小于任一支路电阻" },
+    { "name": "并联电压", "category": "电学", "equation": "U = U1 = U2", "note": "并联电路各支路两端的电压相等" },
+    { "name": "串联电压", "category": "电学", "equation": "U = U1 + U2", "note": "串联电路两端的总电压等于各部分电路两端电压之和" },
+    { "name": "串联电流", "category": "电学", "equation": "I = I1 = I2", "note": "串联电路中各处的电流相等" },
+    { "name": "并联电流", "category": "电学", "equation": "I = I1 + I2", "note": "并联电路干路电流等于各支路电流之和" }
   ]
 }

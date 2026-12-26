@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 
 from . import storage
-from .expr import node_text, parse_equation, variables
+from .expr import node_text, parse_equation_sides, variables
 from .numbers import parse_number
 
 #: 早期数据里的量纲名，读入时自动换成新名字
@@ -57,21 +57,35 @@ class Variable:
 class Formula:
     """一条物理公式（一个等式，可对任意一个符号求解）。"""
 
-    __slots__ = ("name", "equation", "category", "note", "lhs", "rhs", "symbols", "pretty")
+    __slots__ = (
+        "name",
+        "equation",
+        "category",
+        "note",
+        "sides",
+        "pairs",
+        "lhs",
+        "rhs",
+        "symbols",
+        "pretty",
+    )
 
     def __init__(self, name: str, equation: str, category: str, note: str = ""):
         self.name = name
         self.equation = equation
         self.category = category
         self.note = note
-        self.lhs, self.rhs = parse_equation(equation)
+        # 支持连等式：U = U1 = U2 拆成相邻两侧组成的多个等式
+        self.sides = parse_equation_sides(equation)
+        self.pairs = list(zip(self.sides, self.sides[1:]))
+        self.lhs, self.rhs = self.pairs[0]
         symbols: list[str] = []
-        for node in (self.lhs, self.rhs):
+        for node in self.sides:
             for symbol in variables(node):
                 if symbol not in symbols:
                     symbols.append(symbol)
         self.symbols = symbols
-        self.pretty = f"{node_text(self.lhs)} = {node_text(self.rhs)}"
+        self.pretty = " = ".join(node_text(side) for side in self.sides)
 
     def describe_symbols(self) -> str:
         library = get_library()
@@ -414,6 +428,121 @@ def save_library(library: Library) -> None:
     storage.write_user("variables", variables_data)
     storage.write_user("formulas", formulas_data)
     set_library(library)
+
+
+#: 串并联电路的电压、电流公式：启动时若公式列表里缺少就自动补齐
+CIRCUIT_FORMULAS: tuple[dict[str, str], ...] = (
+    {
+        "name": "并联电压",
+        "category": "电学",
+        "equation": "U = U1 = U2",
+        "note": "并联电路各支路两端的电压相等",
+    },
+    {
+        "name": "串联电压",
+        "category": "电学",
+        "equation": "U = U1 + U2",
+        "note": "串联电路两端的总电压等于各部分电路两端电压之和",
+    },
+    {
+        "name": "串联电流",
+        "category": "电学",
+        "equation": "I = I1 = I2",
+        "note": "串联电路中各处的电流相等",
+    },
+    {
+        "name": "并联电流",
+        "category": "电学",
+        "equation": "I = I1 + I2",
+        "note": "并联电路干路电流等于各支路电流之和",
+    },
+)
+#: 上面公式用到的支路物理量（旧数据里没有时一并补上）
+CIRCUIT_VARIABLES: tuple[dict[str, str], ...] = (
+    {"symbol": "U1", "name": "电压 U₁", "dimension": "voltage"},
+    {"symbol": "U2", "name": "电压 U₂", "dimension": "voltage"},
+    {"symbol": "I1", "name": "电流 I₁", "dimension": "current"},
+    {"symbol": "I2", "name": "电流 I₂", "dimension": "current"},
+)
+
+
+def _equation_key(text: object) -> str:
+    return "".join(str(text or "").split())
+
+
+def ensure_circuit_formulas() -> list[str]:
+    """检测公式列表：缺少串并联电路的电压/电流公式时自动添加。
+
+    同时补上公式需要的 U1、U2、I1、I2 物理量；已存在时不改动任何文件。
+    返回本次新增的公式名称列表。
+    """
+    try:
+        units_data = storage.read_user("units")
+        variables_data = storage.read_user("variables")
+        formulas_data = storage.read_user("formulas")
+    except storage.DataError:
+        return []
+    raw_formulas = formulas_data.get("formulas")
+    raw_variables = variables_data.get("variables")
+    if not isinstance(raw_formulas, list) or not isinstance(raw_variables, list):
+        return []
+
+    existing_names = {
+        str(item.get("name", "")).strip()
+        for item in raw_formulas
+        if isinstance(item, dict)
+    }
+    existing_equations = {
+        _equation_key(item.get("equation"))
+        for item in raw_formulas
+        if isinstance(item, dict)
+    }
+    missing_formulas = [
+        dict(item)
+        for item in CIRCUIT_FORMULAS
+        if item["name"] not in existing_names
+        and _equation_key(item["equation"]) not in existing_equations
+    ]
+    if not missing_formulas:
+        return []
+
+    existing_symbols = {
+        str(item.get("symbol", "")).strip()
+        for item in raw_variables
+        if isinstance(item, dict)
+    }
+    missing_variables = [
+        dict(item)
+        for item in CIRCUIT_VARIABLES
+        if item["symbol"] not in existing_symbols
+    ]
+
+    new_formulas_data = dict(formulas_data)
+    categories = list(formulas_data.get("categories") or [])
+    added_names: list[str] = []
+    for item in missing_formulas:
+        if item["category"] not in categories:
+            categories.append(item["category"])
+        added_names.append(item["name"])
+    new_formulas_data["categories"] = categories
+    new_formulas_data["formulas"] = list(raw_formulas) + missing_formulas
+
+    new_variables_data = dict(variables_data)
+    if missing_variables:
+        new_variables_data["variables"] = list(raw_variables) + missing_variables
+
+    try:
+        library = Library.from_dicts(units_data, new_variables_data, new_formulas_data)
+    except LibraryError:
+        return []
+    try:
+        if missing_variables:
+            storage.write_user("variables", new_variables_data)
+        storage.write_user("formulas", new_formulas_data)
+    except storage.DataError:
+        return []
+    set_library(library)
+    return added_names
 
 
 # 便捷函数：界面层直接调用

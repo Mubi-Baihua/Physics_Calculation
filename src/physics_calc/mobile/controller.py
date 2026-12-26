@@ -23,6 +23,7 @@ from ..core.library import (
     Formula,
     Library,
     LibraryError,
+    ensure_circuit_formulas,
     from_si,
     get_library,
     reload_library,
@@ -112,6 +113,8 @@ class MobileController:
         self.ambiguities: list[Ambiguity] = []
         self.history = HistoryLog()
         self._settings = self._load_settings()
+        # 启动时检查公式列表，缺失的串并联电路电压/电流公式自动补上
+        self.added_formulas = ensure_circuit_formulas()
 
     # -- 设置 -------------------------------------------------------------
     def _settings_path(self):
