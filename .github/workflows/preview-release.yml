@@ -170,21 +170,25 @@ jobs:
           slug="${VERSION// /-}"
           exe="Physics Calculation Preview ${label} setup.exe"
           apk="PhysicsCalculation-${slug}-arm64-v8a.apk"
-          if [ ! -f "dist/windows/${exe}" ]; then
+          # 上传多个文件（APK + 构建日志）时 Artifact 会保留 release_android/ 子目录，
+          # 所以统一递归查找，再校验找到的文件名必须且只能是对应渠道的唯一安装包。
+          mapfile -t exes < <(find dist/windows -type f -name '*.exe' -print)
+          mapfile -t apks < <(find dist/android -type f -name '*.apk' -print)
+          if [ "${#exes[@]}" -ne 1 ] || [ "$(basename "${exes[0]}")" != "${exe}" ]; then
             echo "::error::没有找到 Preview Windows 安装包：${exe}"
-            ls -l dist/windows || true
+            find dist/windows -type f -print || true
             exit 1
           fi
-          if [ ! -f "dist/android/${apk}" ]; then
+          if [ "${#apks[@]}" -ne 1 ] || [ "$(basename "${apks[0]}")" != "${apk}" ]; then
             echo "::error::没有找到 Preview Android 安装包：${apk}"
-            ls -l dist/android || true
+            find dist/android -type f -print || true
             exit 1
           fi
           if ! grep -q '^> Preview 预览版本' dist/notes/release_notes.md; then
             echo "::error::发布说明不是 Preview 的，不能用于 Preview 发布"
             exit 1
           fi
-          files=("dist/windows/${exe}" "dist/android/${apk}")
+          files=("${exes[0]}" "${apks[0]}")
           printf '将上传：\n%s\n' "${files[@]}"
           gh release create "${TAG}" "${files[@]}" \
             --target "${COMMIT}" \
