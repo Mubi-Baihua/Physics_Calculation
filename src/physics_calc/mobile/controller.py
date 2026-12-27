@@ -12,6 +12,12 @@ from fractions import Fraction
 
 from ..core import storage
 from ..core.assignments import load_assignments, save_assignments
+from ..core.chemistry import (
+    ChemistryError,
+    parse_elements,
+    reload_elements,
+    set_elements,
+)
 from ..core.command import (
     Ambiguity,
     Assignment,
@@ -540,7 +546,8 @@ class MobileController:
     def reload_data(self) -> tuple[bool, str]:
         try:
             reload_library()
-        except (LibraryError, storage.DataError) as exc:
+            reload_elements()
+        except (LibraryError, ChemistryError, storage.DataError) as exc:
             return False, str(exc)
         return True, "已重新加载数据。"
 
@@ -548,7 +555,8 @@ class MobileController:
         try:
             storage.reset_to_defaults()
             reload_library()
-        except (LibraryError, storage.DataError) as exc:
+            reload_elements()
+        except (LibraryError, ChemistryError, storage.DataError) as exc:
             return False, str(exc)
         return True, "已恢复默认数据。"
 
@@ -578,13 +586,15 @@ class MobileController:
             library = Library.from_dicts(
                 payloads["units"], payloads["variables"], payloads["formulas"]
             )
-        except (LibraryError, storage.DataError) as exc:
+            elements = parse_elements(payloads["elements"])
+        except (LibraryError, ChemistryError, storage.DataError) as exc:
             return False, str(exc)
         try:
             storage.write_user(name, data)
         except storage.DataError as exc:
             return False, str(exc)
         set_library(library)
+        set_elements(elements)
         return True, f"{storage.FILES[name]} 已保存。"
 
     def reset_json_text(self, name: str) -> str:

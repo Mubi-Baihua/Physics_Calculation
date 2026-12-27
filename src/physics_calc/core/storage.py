@@ -20,6 +20,7 @@ FILES = {
     "units": "units.json",
     "variables": "variables.json",
     "formulas": "formulas.json",
+    "elements": "elements.json",
 }
 ENV_OVERRIDE = "PHYSICS_CALC_DATA"
 STAMP_FILE = ".bundled.json"
@@ -96,7 +97,7 @@ def _save_stamps(directory: Path, stamps: dict) -> None:
 
 
 def ensure_user_files() -> Path:
-    """确保用户目录里有三份 JSON；内置数据更新过就顺手同步。"""
+    """确保用户目录里有内置的几份 JSON；内置数据更新过就顺手同步。"""
     directory = user_dir()
     directory.mkdir(parents=True, exist_ok=True)
     stamps = _load_stamps(directory)
