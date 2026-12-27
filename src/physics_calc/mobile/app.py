@@ -27,6 +27,15 @@ import flet as ft
 
 from .. import CREDITS, FEEDBACK_EMAIL, GITHUB_URL, PROJECT_URL, __version__
 from ..core import storage, updater
+from ..core.chemistry import (
+    BalancedEquation,
+    ChemistryError,
+    balance_equation,
+    calculate_mass,
+    formula_mass,
+    format_exact,
+    pretty_formula,
+)
 from ..core.command import Outcome, ResultRow
 from ..core.library import Formula, get_library
 from ..core.numbers import format_decimal
@@ -236,6 +245,20 @@ class MobileApp:
         self._dl_version = ""
         self._share: ft.Share | None = None
 
+        # 化学方程式计算（跨路由重建保留输入与结果）
+        self._chem_reactants = ""
+        self._chem_products = ""
+        self._chem_balanced: BalancedEquation | None = None
+        self._chem_balance_msg = ""
+        self._chem_balance_error = False
+        self._chem_compounds: list[dict[str, str]] = [
+            {"formula": "", "mass": ""},
+            {"formula": "", "mass": ""},
+        ]
+        self._chem_mass_msg = ""
+        self._chem_mass_error = False
+        self._chem_result: dict[str, str] | None = None
+
         self._compact = False
 
         # 输入框最近一次的光标/选区（已归一化为 start <= end）；None 表示还没拿到光标，
@@ -441,6 +464,11 @@ class MobileApp:
             views.append(self._build_editor_view(name))
         elif route == "/help":
             views.append(self._build_help_view())
+        elif route == "/more":
+            views.append(self._build_more_view())
+        elif route == "/chemistry":
+            views.append(self._build_more_view())
+            views.append(self._build_chemistry_view())
         self.page.views = views
         self.page.update()
 
@@ -626,6 +654,7 @@ class MobileApp:
                 self._action_button("计算", self._on_submit_click, primary=True),
                 self._action_button("语法", lambda _event: self._navigate("/help")),
                 self._action_button("设置", lambda _event: self._navigate("/settings")),
+                self._action_button("更多功能", lambda _event: self._navigate("/more")),
             ],
         )
         self._input = ft.TextField(
@@ -2572,7 +2601,7 @@ class MobileApp:
                 self._section_title("编辑数据"),
             ]
         )
-        for key in ("formulas", "units", "variables"):
+        for key in ("formulas", "units", "variables", "elements"):
             filename = storage.FILES[key]
             content_controls.append(
                 ft.Row(
@@ -3017,6 +3046,473 @@ class MobileApp:
         self._render_assign()
         self._tab_dirty.clear()
         self._render_history()
+
+    # ==================================================================
+    # 更多功能（整屏视图）与化学方程式计算
+    # ==================================================================
+    def _build_more_view(self) -> ft.View:
+        """「更多」入口：独立的整屏功能列表页，与主界面不共用布局。"""
+        return ft.View(
+            route="/more",
+            padding=0,
+            spacing=0,
+            bgcolor=ft.Colors.SURFACE,
+            controls=[
+                ft.SafeArea(
+                    expand=True,
+                    avoid_intrusions_top=True,
+                    avoid_intrusions_bottom=True,
+                    avoid_intrusions_left=False,
+                    avoid_intrusions_right=False,
+                    content=ft.Column(
+                        expand=True,
+                        spacing=0,
+                        controls=[
+                            self._page_header("更多功能", self._go_back),
+                            self._divider(),
+                            ft.Container(
+                                expand=True,
+                                padding=ft.Padding.symmetric(horizontal=8, vertical=8),
+                                content=ft.Column(
+                                    expand=True,
+                                    scroll=ft.ScrollMode.AUTO,
+                                    spacing=4,
+                                    controls=[
+                                        ft.ListTile(
+                                            leading=ft.Icon(ft.Icons.SCIENCE),
+                                            title=ft.Text("化学方程式计算", size=15),
+                                            subtitle=ft.Text(
+                                                "方程式配平、相对分子质量与质量计算",
+                                                size=12,
+                                                color=ft.Colors.ON_SURFACE_VARIANT,
+                                            ),
+                                            trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT),
+                                            on_click=lambda _event: self._navigate(
+                                                "/chemistry"
+                                            ),
+                                        ),
+                                    ],
+                                ),
+                            ),
+                        ],
+                    ),
+                )
+            ],
+        )
+
+    @staticmethod
+    def _chem_mr_text(formula: str) -> str:
+        text = (formula or "").strip()
+        if not text:
+            return ""
+        try:
+            return f"相对分子质量：{format_exact(formula_mass(text))}"
+        except (ChemistryError, storage.DataError):
+            return ""
+
+    def _build_chemistry_view(self) -> ft.View:
+        """化学方程式计算整屏页：上方配平，下方质量计算（固定两行）。"""
+        page = self.page
+
+        def card(title: str, controls: list[ft.Control]) -> ft.Control:
+            return ft.Container(
+                bgcolor=ft.Colors.SURFACE_CONTAINER_LOW,
+                border_radius=12,
+                padding=12,
+                content=ft.Column(
+                    tight=True,
+                    spacing=8,
+                    controls=[
+                        ft.Text(title, size=14, color=ft.Colors.PRIMARY),
+                        *controls,
+                    ],
+                ),
+            )
+
+        arrow_ref = ft.Text("→", size=18, color=ft.Colors.ON_SURFACE)
+        balance_msg = ft.Text(
+            "",
+            size=13,
+            color=ft.Colors.ERROR,
+            selectable=True,
+            visible=False,
+        )
+        equation_ref = ft.Text("", size=14, color=ft.Colors.ON_SURFACE, selectable=True, visible=False)
+        mass_msg = ft.Text(
+            "",
+            size=13,
+            color=ft.Colors.ERROR,
+            selectable=True,
+            visible=False,
+        )
+        compounds_host = ft.Column(tight=True, spacing=10)
+        result_host = ft.Column(tight=True, spacing=0, visible=False)
+
+        def render_result() -> None:
+            """质量计算结果：表头 + 一行（小数、分数、单位、过程），不回填输入框。"""
+            item = self._chem_result
+            if not item:
+                result_host.controls = []
+                result_host.visible = False
+                return
+
+            def head(
+                text: str, flex: int, align=ft.TextAlign.LEFT
+            ) -> ft.Control:
+                return ft.Container(
+                    expand=flex,
+                    padding=ft.Padding.symmetric(horizontal=4, vertical=5),
+                    alignment=ft.Alignment.CENTER_RIGHT
+                    if align == ft.TextAlign.RIGHT
+                    else ft.Alignment.CENTER_LEFT,
+                    content=ft.Text(
+                        text,
+                        size=12,
+                        color=ft.Colors.ON_SURFACE_VARIANT,
+                        text_align=align,
+                        max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ),
+                )
+
+            def cell(
+                text: str,
+                *,
+                flex: int,
+                align=ft.TextAlign.LEFT,
+                color=None,
+                mono: bool = False,
+                size: int = 13,
+            ) -> ft.Control:
+                return ft.Container(
+                    expand=flex,
+                    padding=ft.Padding.symmetric(horizontal=4, vertical=7),
+                    alignment=ft.Alignment.CENTER_RIGHT
+                    if align == ft.TextAlign.RIGHT
+                    else ft.Alignment.CENTER_LEFT,
+                    content=ft.Text(
+                        text,
+                        size=size,
+                        color=color,
+                        font_family=MONO if mono else None,
+                        text_align=align,
+                        max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ),
+                )
+
+            result_host.controls = [
+                ft.Row(
+                    spacing=0,
+                    controls=[
+                        head("量", 4),
+                        head("数值", 3, ft.TextAlign.RIGHT),
+                        head("分数", 2, ft.TextAlign.RIGHT),
+                        head("单位", 2),
+                        head("过程", 5),
+                    ],
+                ),
+                self._divider(),
+                ft.Row(
+                    spacing=0,
+                    controls=[
+                        cell(item["label"], flex=4, color=ft.Colors.PRIMARY),
+                        cell(
+                            item["decimal"],
+                            flex=3,
+                            align=ft.TextAlign.RIGHT,
+                            mono=True,
+                        ),
+                        cell(
+                            item["fraction"],
+                            flex=2,
+                            align=ft.TextAlign.RIGHT,
+                            mono=True,
+                        ),
+                        cell(item["unit"], flex=2),
+                        cell(item["steps"], flex=5, size=12),
+                    ],
+                ),
+                self._divider(),
+            ]
+            result_host.visible = True
+
+        def refresh_messages() -> None:
+            has_balance_error = bool(self._chem_balance_msg) and self._chem_balance_error
+            balance_msg.value = self._chem_balance_msg
+            balance_msg.visible = has_balance_error
+            arrow_ref.value = "=" if self._chem_balanced is not None else "→"
+            if self._chem_balanced is not None:
+                equation_ref.value = self._chem_balanced.text()
+                equation_ref.visible = True
+            else:
+                equation_ref.value = ""
+                equation_ref.visible = False
+            mass_msg.value = self._chem_mass_msg
+            mass_msg.visible = bool(self._chem_mass_msg)
+            mass_msg.color = (
+                ft.Colors.ERROR if self._chem_mass_error else ft.Colors.PRIMARY
+            )
+
+        def render_compounds() -> None:
+            species = (
+                self._chem_balanced.species()
+                if self._chem_balanced is not None
+                else []
+            )
+            options = [
+                ft.DropdownOption(key=item, text=pretty_formula(item))
+                for item in species
+            ]
+            rows: list[ft.Control] = []
+            for index, item in enumerate(self._chem_compounds):
+                mr_value = self._chem_mr_text(item["formula"])
+                mr_text = ft.Text(
+                    mr_value,
+                    size=12,
+                    color=ft.Colors.ON_SURFACE,
+                    visible=bool(mr_value),
+                )
+
+                def update_formula(idx, label, value) -> None:
+                    value = (value or "").strip()
+                    self._chem_compounds[idx]["formula"] = value
+                    mr = self._chem_mr_text(value)
+                    label.value = mr
+                    label.visible = bool(mr)
+                    if self._chem_result is not None:
+                        self._chem_result = None
+                        render_result()
+                        page.update()
+                    else:
+                        page.update(label)
+
+                def on_formula_select(event, idx=index, label=mr_text) -> None:
+                    update_formula(idx, label, event.control.value)
+
+                def on_formula_text(event, idx=index, label=mr_text) -> None:
+                    value = getattr(event.control, "text", "") or getattr(
+                        event.control, "value", ""
+                    )
+                    update_formula(idx, label, value)
+
+                def on_mass(event, idx=index) -> None:
+                    self._chem_compounds[idx]["mass"] = (
+                        event.control.value or ""
+                    ).strip()
+                    if self._chem_result is not None:
+                        self._chem_result = None
+                        render_result()
+                        page.update()
+
+                rows.append(
+                    ft.Column(
+                        tight=True,
+                        spacing=6,
+                        controls=[
+                            mr_text,
+                            ft.Row(
+                                spacing=6,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                controls=[
+                                    ft.Dropdown(
+                                        label="化学式",
+                                        value=item["formula"],
+                                        text=pretty_formula(item["formula"]),
+                                        options=options,
+                                        editable=True,
+                                        enable_filter=True,
+                                        enable_search=True,
+                                        dense=True,
+                                        height=48,
+                                        text_size=14,
+                                        border_radius=10,
+                                        expand=True,
+                                        on_select=on_formula_select,
+                                        on_text_change=on_formula_text,
+                                    ),
+                                    ft.TextField(
+                                        label="质量",
+                                        value=item["mass"],
+                                        dense=True,
+                                        height=48,
+                                        text_size=14,
+                                        border_radius=10,
+                                        expand=True,
+                                        on_change=on_mass,
+                                    ),
+                                ],
+                            ),
+                        ],
+                    )
+                )
+            compounds_host.controls = rows
+
+        def on_reactants(event) -> None:
+            self._chem_reactants = (event.control.value or "").strip()
+            self._chem_balance_msg = ""
+            self._chem_balance_error = False
+            if self._chem_balanced is not None:
+                self._chem_balanced = None
+            self._chem_result = None
+            refresh_messages()
+            render_result()
+            page.update()
+
+        def on_products(event) -> None:
+            self._chem_products = (event.control.value or "").strip()
+            self._chem_balance_msg = ""
+            self._chem_balance_error = False
+            if self._chem_balanced is not None:
+                self._chem_balanced = None
+            self._chem_result = None
+            refresh_messages()
+            render_result()
+            page.update()
+
+        def on_balance(_event) -> None:
+            try:
+                equation = balance_equation(self._chem_reactants, self._chem_products)
+            except (ChemistryError, storage.DataError) as exc:
+                self._chem_balanced = None
+                self._chem_balance_msg = str(exc)
+                self._chem_balance_error = True
+            else:
+                self._chem_balanced = equation
+                self._chem_balance_msg = ""
+                self._chem_balance_error = False
+            self._chem_result = None
+            render_compounds()
+            refresh_messages()
+            render_result()
+            page.update()
+
+        def on_calculate(_event) -> None:
+            first, second = self._chem_compounds[0], self._chem_compounds[1]
+            try:
+                result = calculate_mass(
+                    first["formula"],
+                    first["mass"],
+                    second["formula"],
+                    second["mass"],
+                    self._chem_balanced,
+                )
+            except (ChemistryError, storage.DataError) as exc:
+                self._chem_result = None
+                self._chem_mass_msg = str(exc)
+                self._chem_mass_error = True
+            else:
+                self._chem_result = {
+                    "label": f"m({pretty_formula(result.unknown_formula)})",
+                    "decimal": result.decimal_text(),
+                    "fraction": result.exact_fraction_text(),
+                    "unit": result.unit,
+                    "steps": result.expression_text(),
+                }
+                self._chem_mass_msg = ""
+                self._chem_mass_error = False
+            refresh_messages()
+            render_result()
+            page.update()
+
+        render_compounds()
+        refresh_messages()
+        render_result()
+
+        balance_card = card(
+            "方程式配平",
+            [
+                ft.Row(
+                    spacing=6,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.TextField(
+                            value=self._chem_reactants,
+                            hint_text="反应物",
+                            dense=True,
+                            text_size=14,
+                            border_radius=10,
+                            expand=True,
+                            on_change=on_reactants,
+                        ),
+                        arrow_ref,
+                        ft.TextField(
+                            value=self._chem_products,
+                            hint_text="生成物",
+                            dense=True,
+                            text_size=14,
+                            border_radius=10,
+                            expand=True,
+                            on_change=on_products,
+                        ),
+                    ],
+                ),
+                ft.Row(
+                    controls=[
+                        ft.FilledButton(
+                            content=ft.Text("配平", size=14),
+                            height=44,
+                            expand=True,
+                            on_click=on_balance,
+                        )
+                    ]
+                ),
+                balance_msg,
+            ],
+        )
+        mass_card = card(
+            "质量计算",
+            [
+                equation_ref,
+                compounds_host,
+                ft.Row(
+                    controls=[
+                        ft.FilledButton(
+                            content=ft.Text("计算", size=14),
+                            height=44,
+                            expand=True,
+                            on_click=on_calculate,
+                        )
+                    ]
+                ),
+                result_host,
+                mass_msg,
+            ],
+        )
+        return ft.View(
+            route="/chemistry",
+            padding=0,
+            spacing=0,
+            bgcolor=ft.Colors.SURFACE,
+            controls=[
+                ft.SafeArea(
+                    expand=True,
+                    avoid_intrusions_top=True,
+                    avoid_intrusions_bottom=True,
+                    avoid_intrusions_left=False,
+                    avoid_intrusions_right=False,
+                    content=ft.Column(
+                        expand=True,
+                        spacing=0,
+                        controls=[
+                            self._page_header("化学方程式计算", self._go_back),
+                            self._divider(),
+                            ft.Container(
+                                expand=True,
+                                padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                                content=ft.Column(
+                                    expand=True,
+                                    scroll=ft.ScrollMode.AUTO,
+                                    spacing=12,
+                                    horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                                    controls=[balance_card, mass_card],
+                                ),
+                            ),
+                        ],
+                    ),
+                )
+            ],
+        )
 
     # ==================================================================
     # JSON 编辑页（整屏视图）

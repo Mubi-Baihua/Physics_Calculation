@@ -132,6 +132,123 @@ class UiHelperTests(unittest.TestCase):
                 finally:
                     window.close()
 
+    def test_chemistry_dialog_balances_and_calculates(self) -> None:
+        """「更多功能 → 化学方程式计算」：配平由横线变等号、默认两行、下拉化学式与质量计算。"""
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(
+                os.environ,
+                {storage.ENV_OVERRIDE: directory, "PHYSICS_CALC_NO_STATE": "1"},
+            ):
+                from physics_calc.core import chemistry
+
+                chemistry.reload_elements()
+                window = MainWindow(mobile=False)
+                try:
+                    menus = [action.text() for action in window.menuBar().actions()]
+                    self.assertIn("更多功能(&M)", menus)
+                    self.assertLess(
+                        menus.index("更多功能(&M)"), menus.index("设置(&S)")
+                    )
+                    window.show_chemistry()
+                    dialog = window._chemistry_dialog
+                    self.assertIsNotNone(dialog)
+                    panel = dialog.panel
+
+                    # 固定两行，无需点「添加」
+                    self.assertEqual(len(panel.rows()), 2)
+                    first, second = panel.rows()
+                    self.assertEqual(panel.arrow_label.text(), "→")
+
+                    panel.reactants_edit.setText("H2 + O2")
+                    panel.products_edit.setText("H2O")
+                    panel.balance()
+                    self.assertEqual(panel.arrow_label.text(), "=")
+                    self.assertEqual(panel.equation_label.text(), "2H₂ + O₂ = 2H₂O")
+                    self.assertEqual(panel.balance_message.text(), "")
+
+                    # 化学式下拉框列出方程式里的物质
+                    items = [
+                        first.formula_edit.itemText(i)
+                        for i in range(first.formula_edit.count())
+                    ]
+                    self.assertEqual(items, ["H₂", "O₂", "H₂O"])
+                    first.formula_edit.setCurrentText("H2")
+                    second.formula_edit.setCurrentText("H2O")
+                    self.assertEqual(first.mr_label.text(), "相对分子质量：2")
+                    self.assertEqual(second.mr_label.text(), "相对分子质量：18")
+
+                    first.mass_edit.setText("4g")
+                    panel.calculate()
+
+                    # 结果只进「表头 + 一行」的结果表，不回填空的输入框
+                    self.assertEqual(second.mass_text(), "")
+                    self.assertFalse(panel.mass_message.isVisible())
+                    self.assertEqual(panel.result_tree.topLevelItemCount(), 1)
+                    headers = [
+                        panel.result_tree.headerItem().text(i)
+                        for i in range(panel.result_tree.columnCount())
+                    ]
+                    self.assertEqual(headers, ["量", "数值", "分数", "单位", "过程"])
+                    row = panel.result_tree.topLevelItem(0)
+                    self.assertEqual(
+                        [row.text(i) for i in range(5)],
+                        [
+                            "m(H₂O)",
+                            "36",
+                            "—",
+                            "g",
+                            "4 g × (2×18) ÷ (2×2)",
+                        ],
+                    )
+
+                    # 留空的质量框换成填在第二个框里也成立：求 H2 的质量
+                    second.mass_edit.setText("36g")
+                    first.mass_edit.setText("")
+                    panel.calculate()
+                    self.assertEqual(first.mass_text(), "")
+                    row = panel.result_tree.topLevelItem(0)
+                    self.assertEqual(
+                        [row.text(i) for i in range(4)], ["m(H₂)", "4", "—", "g"]
+                    )
+
+                    # 除不尽：数值列小数、分数列最简分数
+                    second.formula_edit.setEditText("")
+                    first.formula_edit.setEditText("")
+                    panel.reactants_edit.setText("CH4 + O2")
+                    panel.products_edit.setText("CO2 + H2O")
+                    panel.balance()
+                    first.formula_edit.setCurrentText("H2O")
+                    second.formula_edit.setCurrentText("CH4")
+                    first.mass_edit.setText("1g")
+                    second.mass_edit.setText("")
+                    panel.calculate()
+                    self.assertEqual(second.mass_text(), "")
+                    row = panel.result_tree.topLevelItem(0)
+                    self.assertEqual(
+                        [row.text(i) for i in range(4)],
+                        ["m(CH₄)", "0.44444444", "4/9", "g"],
+                    )
+                    self.assertEqual(
+                        row.text(4), "1 g × (1×16) ÷ (2×18)"
+                    )
+                    self.assertEqual(
+                        row.toolTip(4), "m(CH₄) = 1 g × (1×16) ÷ (2×18) = 4/9 g"
+                    )
+
+                    # 修改输入后旧结果立即清掉
+                    first.mass_edit.setText("2g")
+                    first.mass_edit.textEdited.emit("2g")
+                    self.assertEqual(panel.result_tree.topLevelItemCount(), 0)
+
+                    # 未配平或未知化学式给出错误提示，不抛异常
+                    panel.products_edit.setText("")
+                    panel.balance()
+                    self.assertEqual(panel.arrow_label.text(), "→")
+                    self.assertIn("生成物不能为空", panel.balance_message.text())
+                    dialog.close()
+                finally:
+                    window.close()
+
     def test_normalize_variable_name(self) -> None:
         self.assertEqual(normalize_variable_name(" X "), "x")
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QPalette
@@ -47,6 +48,11 @@ OK = "#0F7B0F"
 #: 圆角（输入框、按钮、卡片统一 6px，取自 HamLog 主按钮）
 RADIUS_CARD = 6
 RADIUS = 6
+
+#: 下拉框箭头（浅色 / 深色各一张，SVG 路由 QSS image 引用）
+_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+_COMBO_ARROW_LIGHT = (_DATA_DIR / "combo_chevron_light.svg").as_posix()
+_COMBO_ARROW_DARK = (_DATA_DIR / "combo_chevron_dark.svg").as_posix()
 
 #: QPalette 用的同一套颜色令牌：浅色 / 深色各一份。
 LIGHT_TOKENS = {
@@ -176,13 +182,55 @@ QLineEdit#CommandEdit {{
     padding: 6px 9px;
     min-height: 22px;
 }}
+QComboBox {{
+    padding: 4px 30px 4px 9px;
+    border-radius: {RADIUS}px;
+    combobox-popup: 0;
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 26px;
+    border: none;
+    background: transparent;
+}}
+QComboBox::down-arrow {{
+    image: url("{_COMBO_ARROW_LIGHT}");
+    width: 12px;
+    height: 12px;
+}}
+QComboBox::down-arrow:disabled {{
+    image: url("{_COMBO_ARROW_LIGHT}");
+}}
+QComboBox QLineEdit {{
+    border: none;
+    background: transparent;
+    padding: 0;
+    min-height: 0;
+    selection-background-color: {SEL};
+    selection-color: {SEL_TEXT};
+}}
 QComboBox QAbstractItemView {{
     background: {SURFACE};
-    border: 1px solid {BORDER};
-    padding: 2px;
+    border: 1px solid {BORDER_SOFT};
+    border-radius: {RADIUS}px;
+    padding: 4px;
     outline: none;
     selection-background-color: {SEL};
     selection-color: {SEL_TEXT};
+}}
+QComboBox QAbstractItemView::item {{
+    min-height: 24px;
+    padding: 3px 8px;
+    border-radius: 4px;
+    color: {TEXT};
+}}
+QComboBox QAbstractItemView::item:hover {{
+    background: {HOVER};
+}}
+QComboBox QAbstractItemView::item:selected {{
+    background: {SEL};
+    color: {SEL_TEXT};
 }}
 
 /* -- 按钮 ------------------------------------------------------------- */
@@ -576,6 +624,7 @@ def _build_dark_qss() -> str:
     qss = _DARK_QSS_PATTERN.sub(
         lambda match: _DARK_QSS_REPLACEMENTS[match.group(0)], QSS
     )
+    qss = qss.replace("combo_chevron_light.svg", "combo_chevron_dark.svg")
     return qss.replace("background: #FFFFFF;", "background: #2D2D2D;")
 
 

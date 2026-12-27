@@ -31,7 +31,7 @@ where = ["src"]
 include = ["physics_calc*"]
 
 [tool.setuptools.package-data]
-physics_calc = ["data/*.json", "data/*.png", "data/*.ico"]
+physics_calc = ["data/*.json", "data/*.png", "data/*.ico", "data/*.svg"]
 
 # ---------------------------------------------------------------------------
 # Flet（手机端 / Android 打包）

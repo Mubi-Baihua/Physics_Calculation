@@ -500,6 +500,30 @@ def test_json_editing() -> None:
     controller.reset_data()
     check(controller.json_text("formulas")[0] == content, "恢复默认数据后原文恢复")
 
+    # 元素周期表 JSON（elements.json）同样可读取、校验、保存并立即生效
+    from physics_calc.core.chemistry import formula_mass
+
+    elements_content, elements_error = controller.json_text("elements")
+    check(elements_error == "" and '"elements"' in elements_content, "读取 elements.json 原文")
+    elements = json.loads(elements_content)
+    check(len(elements["elements"]) == 118, "elements.json 含 118 种元素")
+    elements["elements"].append(
+        {"symbol": "Xx", "name": "测试元素", "atomic_number": 200, "mass": "2"}
+    )
+    ok, message = controller.save_json_text("elements", json.dumps(elements, ensure_ascii=False))
+    check(ok and "elements.json 已保存" in message, f"合法 elements.json 保存：{message}")
+    check(formula_mass("Xx2O") == 20, "保存后新的相对原子质量立即生效")
+
+    broken = json.loads(controller.json_text("elements")[0])
+    broken["elements"].append(dict(broken["elements"][0]))
+    ok, message = controller.save_json_text("elements", json.dumps(broken, ensure_ascii=False))
+    check(not ok and "重复" in message, f"重复元素被拒绝：{message}")
+    check("Xx" in controller.json_text("elements")[0], "校验失败不改文件")
+
+    controller.reset_data()
+    check(controller.json_text("elements")[0] == elements_content, "恢复默认数据后 elements.json 还原")
+    check(formula_mass("H2O") == 18, "恢复默认后元素表重新加载")
+
 
 def test_app_reuses_existing_update_installer_if_flet_available() -> None:
     """守卫测试：更新目录已有同名完整安装包时不再下载，直接进入安装确认。"""

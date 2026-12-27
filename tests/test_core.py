@@ -353,6 +353,138 @@ def test_functions() -> None:
     check(solution.roots[0].value == 2, "F = m·sin30")
 
 
+def test_chemistry() -> None:
+    from physics_calc.core import chemistry, storage
+
+    storage.ensure_user_files()
+    table = chemistry.reload_elements()
+    check(len(table) == 118, f"内置元素表含 118 种元素：{len(table)}")
+    check(table["H"].atomic_number == 1 and table["H"].mass == 1, "氢：1，相对原子质量 1")
+    check(table["Cl"].mass == F(71, 2), "氯相对原子质量 35.5")
+    check(table["Fe"].name == "铁" and table["Fe"].mass == 56, "铁：铁，56")
+
+    check(chemistry.formula_mass("H2O") == 18, "H2O 相对分子质量 18")
+    check(chemistry.formula_mass("O2") == 32, "O2 相对分子质量 32")
+    check(chemistry.formula_mass("Ca(OH)2") == 74, "Ca(OH)2 相对分子质量 74")
+    check(chemistry.formula_mass("CuSO4·5H2O") == 250, "CuSO4·5H2O 相对分子质量 250")
+    check(chemistry.formula_mass("H₂O") == 18, "下标数字也识别")
+    check(chemistry.formula_mass("2H2O") == 18, "带系数的化学式仍按该物质计算")
+    check(chemistry.parse_formula("Ca(OH)2") == {"Ca": 1, "O": 2, "H": 2}, "括号展开")
+    check(chemistry.pretty_formula("H2O") == "H₂O", "显示时下标写在右下角")
+    check(chemistry.pretty_formula("Ca(OH)2") == "Ca(OH)₂", "括号后的下标也写下标")
+    check(
+        chemistry.pretty_formula("CuSO4·5H2O") == "CuSO₄·5H₂O",
+        "结晶水系数保持正常大小",
+    )
+
+    for bad, keyword in (
+        ("", "不能为空"),
+        ("H2O)", "括号不匹配"),
+        ("Xx2", "未知元素"),
+        ("h2o", "首字母"),
+    ):
+        try:
+            chemistry.formula_mass(bad)
+        except chemistry.ChemistryError as exc:
+            check(keyword in str(exc), f"非法化学式 {bad!r} 提示：{exc}")
+        else:
+            raise AssertionError(f"非法化学式应报错：{bad!r}")
+    try:
+        chemistry.parse_formula("2H2O")
+    except chemistry.ChemistryError as exc:
+        check("不能带系数" in str(exc), f"parse_formula 拒绝系数：{exc}")
+    else:
+        raise AssertionError("parse_formula 应拒绝前导系数")
+
+    cases = (
+        (("H2 + O2", "H2O"), "2H₂ + O₂ = 2H₂O"),
+        (("Fe + O2", "Fe3O4"), "3Fe + 2O₂ = Fe₃O₄"),
+        (("KClO3", "KCl + O2"), "2KClO₃ = 2KCl + 3O₂"),
+        (("CH4 + O2", "CO2 + H2O"), "CH₄ + 2O₂ = CO₂ + 2H₂O"),
+        (("Al + HCl", "AlCl3 + H2"), "2Al + 6HCl = 2AlCl₃ + 3H₂"),
+        (("C2H5OH + O2", "CO2 + H2O"), "C₂H₅OH + 3O₂ = 2CO₂ + 3H₂O"),
+        (("CuSO4 + NaOH", "Cu(OH)2 + Na2SO4"), "CuSO₄ + 2NaOH = Cu(OH)₂ + Na₂SO₄"),
+        (("Fe2O3 + CO", "Fe + CO2"), "Fe₂O₃ + 3CO = 2Fe + 3CO₂"),
+        (("H2O2", "H2O + O2"), "2H₂O₂ = 2H₂O + O₂"),
+    )
+    for (left, right), expected in cases:
+        got = chemistry.balance_equation(left, right).text()
+        check(got == expected, f"配平 {left} = {right}：{got}")
+
+    check(
+        chemistry.balance_equation("Fe + O2 = Fe3O4").text() == "3Fe + 2O₂ = Fe₃O₄",
+        "整条方程式写在单个输入里也能配平",
+    )
+    for args, keyword in (
+        (("H2 + O2", ""), "生成物不能为空"),
+        (("H2O", "H2 + O2 + N2"), "没有参与反应"),
+        (("H2 + O2", "H2O2 + H2O"), "无法唯一配平"),
+    ):
+        try:
+            chemistry.balance_equation(*args)
+        except chemistry.ChemistryError as exc:
+            check(keyword in str(exc), f"配平失败提示 {args}：{exc}")
+        else:
+            raise AssertionError(f"应配平失败：{args}")
+
+    equation = chemistry.balance_equation("H2 + O2", "H2O")
+    check(equation.coefficient_for("H2") == 2, "H2 系数 2")
+    check(equation.coefficient_for("H2O") == 2, "H2O 系数 2")
+
+    result = chemistry.calculate_mass("H2", "4g", "H2O", "", equation)
+    check(result.result_text() == "36 g", f"H2 4g 生成 H2O 36g：{result.result_text()}")
+    check("2×18" in result.steps_text(), "计算过程含系数与相对分子质量")
+    result = chemistry.calculate_mass("H2O", "36g", "O2", "", equation)
+    check(result.result_text() == "32 g", f"H2O 36g 对应 O2 32g：{result.result_text()}")
+    result = chemistry.calculate_mass("H2", "", "O2", "0.032kg", equation)
+    check(result.result_text() == "0.004 kg", f"保留 kg 单位：{result.result_text()}")
+    result = chemistry.calculate_mass("H2", "4克", "H2O", "", equation)
+    check(result.result_text() == "36 g", "中文单位「克」")
+    check(chemistry.format_exact(F(1, 3)) == "1/3", "除不尽写成最简分数")
+    check(chemistry.format_exact(F(1, 2)) == "0.5", "有限小数保留小数")
+    frac_equation = chemistry.balance_equation("CH4 + O2", "CO2 + H2O")
+    frac = chemistry.calculate_mass("H2O", "1g", "CH4", "", frac_equation)
+    check(frac.result_text() == "4/9 g", f"分数结果：{frac.result_text()}")
+    check("4/9" in frac.steps_text(), f"过程也写分数：{frac.steps_text()}")
+
+    for args, keyword in (
+        (("H2", "4g", "H2O", "18g"), "只能填写其中一个质量"),
+        (("H2", "", "H2O", ""), "其中一个质量框"),
+        (("H2", "0g", "H2O", ""), "大于 0"),
+        (("H2", "4ml", "H2O", ""), "不支持的质量单位"),
+        (("H2", "4g", "CO2", ""), "不在已配平的方程式"),
+        (("H2", "4g", "H2O", ""), None),
+    ):
+        if keyword is None:
+            continue
+        try:
+            chemistry.calculate_mass(*args, equation)
+        except chemistry.ChemistryError as exc:
+            check(keyword in str(exc), f"质量计算错误提示 {args}：{exc}")
+        else:
+            raise AssertionError(f"应计算失败：{args}")
+    try:
+        chemistry.calculate_mass("H2", "4g", "H2O", "", None)
+    except chemistry.ChemistryError as exc:
+        check("先在上方配平" in str(exc), f"未配平提示：{exc}")
+    else:
+        raise AssertionError("未配平时应提示先配平")
+
+    # elements.json 校验
+    try:
+        chemistry.parse_elements({"elements": [{"symbol": "H", "name": "氢", "atomic_number": 1, "mass": "1"}, {"symbol": "H", "name": "氢", "atomic_number": 1, "mass": "1"}]})
+    except chemistry.ChemistryError as exc:
+        check("重复" in str(exc), f"重复元素被拒绝：{exc}")
+    else:
+        raise AssertionError("重复元素应校验失败")
+    try:
+        chemistry.parse_elements({"elements": [{"symbol": "Na", "name": "钠", "atomic_number": 0, "mass": "-1"}]})
+    except chemistry.ChemistryError as exc:
+        check("atomic_number" in str(exc) and "大于 0" in str(exc), f"元素字段校验：{exc}")
+    else:
+        raise AssertionError("非法元素字段应校验失败")
+
+
 def main() -> int:
     for function in (
         test_numbers,
@@ -364,6 +496,7 @@ def main() -> int:
         test_command,
         test_inequality,
         test_functions,
+        test_chemistry,
     ):
         function()
         print(f"  ok  {function.__name__}")

@@ -1980,7 +1980,7 @@ class SettingsPage(QWidget):
             file_title = QLabel("文件")
             file_title.setObjectName("Section")
             layout.addWidget(file_title)
-            for key in ("formulas", "units", "variables"):
+            for key in ("formulas", "units", "variables", "elements"):
                 filename = storage.FILES[key]
                 button = QPushButton(f"导入 {filename}…")
                 button.setObjectName("Small")
@@ -1994,7 +1994,7 @@ class SettingsPage(QWidget):
             file_title = QLabel("编辑数据")
             file_title.setObjectName("Section")
             layout.addWidget(file_title)
-            for key in ("formulas", "units", "variables"):
+            for key in ("formulas", "units", "variables", "elements"):
                 filename = storage.FILES[key]
                 button = QPushButton(f"编辑 {filename}")
                 button.setObjectName("Small")

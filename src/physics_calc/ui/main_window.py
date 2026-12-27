@@ -48,6 +48,12 @@ from PySide6.QtWidgets import (
 
 from ..core import storage
 from ..core.assignments import load_assignments, save_assignments
+from ..core.chemistry import (
+    ChemistryError,
+    parse_elements,
+    reload_elements,
+    set_elements,
+)
 from ..core.command import Assignment, ResultRow, parse_command, run_command
 from ..core.numbers import format_decimal, parse_number
 from ..core.library import (
@@ -62,6 +68,7 @@ from ..core.library import (
     set_library,
     to_si,
 )
+from .chemistry_ui import ChemistryDialog
 from .contextmenu import is_mobile_platform
 from .panels import (
     AssignPanel,
@@ -139,6 +146,7 @@ class MainWindow(QMainWindow):
         self.preferred: dict[str, str] = {}
         self._last_text = ""
         self._settings_dialog: QDialog | None = None
+        self._chemistry_dialog: QDialog | None = None
         self._active_import_dialog: QFileDialog | None = None
         self._editing_json_name: str | None = None
         self._state_restored = False
@@ -709,11 +717,25 @@ class MainWindow(QMainWindow):
         help_action.triggered.connect(self.show_help)
         help_menu.addAction(help_action)
 
+        # 顶栏「更多功能」：点开是一组扩展功能，目前只有化学方程式计算
+        more_menu = bar.addMenu("更多功能(&M)")
+        chemistry_action = QAction("化学方程式计算", self)
+        chemistry_action.triggered.connect(self.show_chemistry)
+        more_menu.addAction(chemistry_action)
+
         # 「关于」改成「设置」，并且独立成一级菜单：帮助里只剩语法
         settings_menu = bar.addMenu("设置(&S)")
         settings_action = QAction("设置…", self)
         settings_action.triggered.connect(self.show_settings)
         settings_menu.addAction(settings_action)
+
+    def show_chemistry(self) -> None:
+        """打开化学方程式计算窗口（独立窗口，可与主窗口同时操作）。"""
+        if self._chemistry_dialog is None:
+            self._chemistry_dialog = ChemistryDialog(self)
+        self._chemistry_dialog.show()
+        self._chemistry_dialog.raise_()
+        self._chemistry_dialog.activateWindow()
 
     def _create_shortcuts(self) -> None:
         # 电脑上用 Ctrl+Shift+字母 赋值；字母变量一律小写，快捷键按下的
@@ -1208,7 +1230,8 @@ class MainWindow(QMainWindow):
     def reload_data(self) -> None:
         try:
             reload_library()
-        except (LibraryError, storage.DataError) as exc:
+            reload_elements()
+        except (LibraryError, ChemistryError, storage.DataError) as exc:
             QMessageBox.warning(self, "数据有误", str(exc))
             return
         self.formula_panel.reload()
@@ -1275,7 +1298,8 @@ class MainWindow(QMainWindow):
             payloads = {key: storage.read_user(key) for key in storage.FILES}
             payloads[name] = data
             Library.from_dicts(payloads["units"], payloads["variables"], payloads["formulas"])
-        except (LibraryError, storage.DataError) as exc:
+            parse_elements(payloads["elements"])
+        except (LibraryError, ChemistryError, storage.DataError) as exc:
             QMessageBox.warning(owner, f"导入 {filename} 失败", f"文件未导入：\n{exc}")
             return
 
@@ -1304,7 +1328,8 @@ class MainWindow(QMainWindow):
         try:
             storage.reset_to_defaults()
             reload_library()
-        except (LibraryError, storage.DataError) as exc:
+            reload_elements()
+        except (LibraryError, ChemistryError, storage.DataError) as exc:
             QMessageBox.warning(self, "恢复失败", str(exc))
             return
         self.formula_panel.reload()
@@ -1350,7 +1375,8 @@ class MainWindow(QMainWindow):
             library = Library.from_dicts(
                 payloads["units"], payloads["variables"], payloads["formulas"]
             )
-        except (LibraryError, storage.DataError) as exc:
+            elements = parse_elements(payloads["elements"])
+        except (LibraryError, ChemistryError, storage.DataError) as exc:
             self.json_editor_page.set_message(str(exc), error=True)
             return
 
@@ -1361,6 +1387,7 @@ class MainWindow(QMainWindow):
             return
 
         set_library(library)
+        set_elements(elements)
         self.formula_panel.reload()
         self.unit_panel.reload()
         self._fit_mobile_tables()
