@@ -283,7 +283,7 @@ Windows 安装包与 Android APK 都由 GitHub Actions 生成，不需要在本�
 
 发布由 Actions 手动触发，先由工作流构建，再发布 GitHub Release：
 
-- **正式版**：`.github/workflows/release.yml`（Actions → Release → Run workflow）；手动触发时有布尔选项「同步发布 Preview 版本」（`sync_preview`，true / false，**默认 true**）：选 true 时在正式版生成版本号与标签后，同步并行调用 `preview-release.yml` 发布一份基于同一提交的 Preview 预发布；选 false 则只发布正式版；
+- **正式版**：`.github/workflows/release.yml`（Actions → Release → Run workflow）；手动触发时有布尔选项「同时发布 Preview 版本」（`sync_preview`，true / false，**默认不勾选 / false**）：勾选时在正式版生成版本号与标签后，同步并行调用 `preview-release.yml` 发布一份基于同一提交的 Preview 预发布；不勾选则只发布正式版；
 - **Preview 版**：`.github/workflows/preview-release.yml`（Actions → Preview Release → Run workflow；也可被 `release.yml` 以可复用工作流方式调用，并用 `ref` 指定检出引用）。
 - **定时自动 Preview**：`.github/workflows/preview-auto.yml`（每天北京时间 04:00 自动运行，也可手动 Run workflow）——检测 `develop` 分支自上次运行以来有没有新提交：有新提交就调用 `preview-release.yml` 以该提交打出一个新的 Preview 预发布；没有新提交则本次不打包、不发布，并在下一次运行时把这个「空跑」的运行记录删掉（逻辑同 F_HamLog 的 `preview.yml`）。
 
