@@ -1,0 +1,189 @@
+# 自动预览版（每天北京时间 04:00 检查 develop，有新提交才发布 Preview Release）
+#
+# 逻辑与 F_HamLog 的 preview.yml 一致：
+#   1. 定时：每天北京时间 04:00（= UTC 前一天 20:00）自动运行一次；也可在 Actions
+#      页面手动 Run workflow；
+#   2. 提交检测：取本工作流「上一次运行的时间」，看 develop 分支在这段时间里有没有
+#      新提交（首次运行 / 查不到历史记录 → 视为有新提交）；
+#   3. 有新提交 → 调用 preview-release.yml，按当前时间生成 Preview 版本号，打包
+#      Windows 安装包与 Android APK，作为 GitHub 预发布（--prerelease）发布到
+#      Release，标签形如 Preview-v1.0.2612201418；
+#   4. 无新提交 → 不打包、不发布，本次运行什么也不产出；这类「空跑」的运行记录
+#      留到下一次运行时顺手删掉（只删「未发布」的成功运行，失败/取消的留着排查）。
+#
+# 注意：preview-release.yml 是手动 / 正式版同步发布共用的可复用工作流，这里只负责
+# 「什么时候该发」，真正的版本号、说明、构建、发布全部交给它，避免两套逻辑漂移。
+
+name: Preview Auto（develop 有新提交 → 发布 Preview 预发布）
+
+on:
+  schedule:
+    # 北京时间 04:00 = UTC 20:00（前一天）。
+    # GitHub 的 cron 用 UTC，且高负载时可能延迟几分钟到几十分钟，这是正常现象。
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+# 定时任务与手动任务串行（同一工作流只保留最新一次）
+concurrency:
+  group: preview-auto
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # 调用 preview-release.yml 创建 Preview Release / 标签
+  actions: write    # 删除上一次「未发布」的运行记录
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: 'utf-8'
+  # 监测的分支：develop 上有新提交才发预览版
+  WATCH_BRANCH: develop
+  # 本工作流文件名：gh run list --workflow 用它筛本工作流自己的运行记录
+  WORKFLOW_FILE: preview-auto.yml
+
+jobs:
+  # ==========================================================================
+  # 1. 提交检测 + 清理上一次空跑记录
+  # ==========================================================================
+  check:
+    name: 检测 develop 新提交
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      commit: ${{ steps.check.outputs.commit }}
+
+    steps:
+      - name: 检出 develop（含完整历史，供提交检测使用）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.WATCH_BRANCH }}
+          fetch-depth: 0
+
+      - name: 检查 develop 是否有新提交
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 当前这次 run 的 id：下面取「上一次运行」时必须跳过它自己
+          SELF_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          # 上一次执行的时间点：本工作流最近一条运行记录（排除当前这次自身）。
+          # gh run list 会包含正在运行的当前 run（createdAt≈现在），若直接拿来当
+          # since，git rev-list --since≈现在 永远计到 0 个提交 → 明明有提交却一直
+          # 不发布。因此必须先跳过当前 run，取它之前的那条。
+          # createdAt 本身是带 Z 的 UTC ISO 串，直接传给 git 不会有时区偏移问题。
+          since=""
+          list_json="$(gh run list --workflow="$WORKFLOW_FILE" --limit=10 \
+                         --json databaseId,createdAt 2>/dev/null || true)"
+          if [ -n "$list_json" ]; then
+            since="$(printf '%s' "$list_json" | jq -r --arg self "$SELF_RUN_ID" \
+              '[.[] | select((.databaseId | tostring) != $self)][0].createdAt // empty')"
+          fi
+
+          commit="$(git rev-parse HEAD)"
+          count=0
+          if [ -z "$since" ]; then
+            reason='未找到历史执行记录（视为首次运行）'
+          else
+            if ! count="$(git rev-list --count --since="$since" "origin/$WATCH_BRANCH" 2>/dev/null)"; then
+              count=0
+              echo "::warning::统计提交数失败，按 0 处理"
+            fi
+            if [ "$count" -gt 0 ]; then
+              reason="自上次执行（$since）以来 $WATCH_BRANCH 上有 $count 个新提交"
+            else
+              reason="自上次执行（$since）以来 $WATCH_BRANCH 上没有新提交"
+            fi
+          fi
+
+          if [ -z "$since" ] || [ "$count" -gt 0 ]; then
+            should_build=true
+          else
+            should_build=false
+          fi
+
+          echo "判定依据：$reason"
+          echo "是否发布 Preview：$([ "$should_build" = true ] && echo 是 || echo '否（本次不打包、不发布）')"
+          echo "基于提交：$commit"
+
+          {
+            echo "should_build=${should_build}"
+            echo "commit=${commit}"
+            echo "reason=${reason}"
+            echo "since=${since}"
+            echo "count=${count}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## 提交检测"
+            echo ""
+            echo "- 触发方式：\`$GITHUB_EVENT_NAME\`"
+            echo "- 监测分支：\`$WATCH_BRANCH\`"
+            echo "- 上次执行时间：\`${since:-（无）}\`"
+            echo "- 区间内提交数：$count"
+            echo "- 结论：$([ "$should_build" = true ] && echo '有新提交，发布新的 Preview 预发布' || echo '无新提交，跳过本次预览发布')"
+            echo "- 判定依据：$reason"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 无新提交：跳过本次预览发布
+        if: ${{ steps.check.outputs.should_build == 'false' }}
+        run: |
+          echo "自上次运行以来 $WATCH_BRANCH 上没有新提交，本次不构建、不发布。"
+
+      # ------------------------------------------------------------------
+      # 清理「上一次空跑（无新提交、未发布）」的运行记录
+      # ------------------------------------------------------------------
+      # 目的：空跑型 run 没有构建/发布价值，留着会堆在 Actions 列表里；
+      # 在每次运行时顺手把之前的空跑记录删掉（本次空跑留到下一次运行时再删）。
+      # 判据：该 run 的「检测 develop 新提交」作业里「无新提交：跳过本次预览发布」
+      #   这一步的结论 —— 真正空跑过 = success；打包发布的 run 里该步被跳过 = skipped。
+      # 全程容错：失败不中断，最多一行普通日志（不加 ::warning:: / ::error::）。
+      - name: 清理上次未发布的运行记录
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SELF_RUN_ID: ${{ github.run_id }}
+          CHECK_JOB_NAME: 检测 develop 新提交
+          NOOP_STEP_NAME: 无新提交：跳过本次预览发布
+        run: |
+          set -uo pipefail
+
+          runs_json="$(gh run list --workflow="$WORKFLOW_FILE" --limit=20 \
+                         --json databaseId,conclusion 2>/dev/null || true)"
+          if [ -z "$runs_json" ]; then exit 0; fi
+
+          # 只挑：① 不是当前这次 ② 成功完成（失败/取消的留着排查）
+          mapfile -t ids < <(printf '%s' "$runs_json" | jq -r --arg self "$SELF_RUN_ID" \
+            '.[] | select((.databaseId | tostring) != $self and .conclusion == "success") | .databaseId')
+
+          for id in "${ids[@]}"; do
+            [ -z "$id" ] && continue
+
+            concl="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs" \
+              --jq ".jobs[] | select(.name==\"${CHECK_JOB_NAME}\") | .steps[] | select(.name==\"${NOOP_STEP_NAME}\") | .conclusion" \
+              2>/dev/null || true)"
+            concl="$(printf '%s\n' "$concl" | head -n 1 | tr -d '[:space:]')"
+            # 只删「空跑（未发布）」的记录；真正发布过 Preview 的 run 保留
+            if [ "$concl" != "success" ]; then continue; fi
+
+            if gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/runs/${id}" >/dev/null 2>&1; then
+              echo "已清理上一次未发布的运行记录：run $id"
+            fi
+          done
+
+  # ==========================================================================
+  # 2. 有新提交 → 复用 preview-release.yml 打包并发布 Preview 预发布
+  # ==========================================================================
+  preview:
+    name: 发布 Preview 预发布
+    needs: check
+    if: ${{ needs.check.outputs.should_build == 'true' }}
+    permissions:
+      contents: write
+    # 传入本次检测到的 develop 具体提交（而非 develop 分支名），保证构建与
+    # 提交检测针对的是同一个 commit；版本号、说明、构建、发布全部由它完成
+    uses: ./.github/workflows/preview-release.yml
+    with:
+      ref: ${{ needs.check.outputs.commit }}
+    secrets: inherit
