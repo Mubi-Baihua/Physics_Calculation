@@ -7,7 +7,7 @@
     ├──────────────────────────┤
     │ 计算结果 + 多算式/歧义选项          │
     ├──────────────────────────┤
-    │ 符号快捷键 · 计算/语法/设置 · 输入框 │
+    │ 符号快捷键 · 计算/语法/更多功能/设置 · 输入框 │
     └──────────────────────────┘
 
 设置、JSON 编辑与语法说明都是独立的整屏 ``ft.View``：
@@ -653,8 +653,8 @@ class MobileApp:
             controls=[
                 self._action_button("计算", self._on_submit_click, primary=True),
                 self._action_button("语法", lambda _event: self._navigate("/help")),
-                self._action_button("设置", lambda _event: self._navigate("/settings")),
                 self._action_button("更多功能", lambda _event: self._navigate("/more")),
+                self._action_button("设置", lambda _event: self._navigate("/settings")),
             ],
         )
         self._input = ft.TextField(
@@ -3110,6 +3110,39 @@ class MobileApp:
         except (ChemistryError, storage.DataError):
             return ""
 
+    @staticmethod
+    def _chem_value_text(item: dict[str, str]) -> str:
+        return f"{item.get('decimal', '')} {item.get('unit', '')}".strip()
+
+    @classmethod
+    def _chem_result_text(cls, item: dict[str, str]) -> str:
+        value = cls._chem_value_text(item)
+        label = (item.get("label") or "").strip()
+        return f"{label}={value}" if label else value
+
+    @classmethod
+    def _chem_steps_text(cls, item: dict[str, str]) -> str:
+        label = (item.get("label") or "").strip()
+        steps = (item.get("steps") or "").strip()
+        value = cls._chem_value_text(item)
+        if steps:
+            return f"{label} = {steps} = {value}".strip()
+        return cls._chem_result_text(item)
+
+    def _open_chem_result_menu(self, item: dict[str, str]) -> None:
+        """长按化学方程式质量结果：复制数值、复制结果或复制完整计算过程。"""
+        value = self._chem_value_text(item)
+        result = self._chem_result_text(item)
+        steps = self._chem_steps_text(item)
+        label = (item.get("label") or "").strip()
+        items: list[tuple[str, object, object]] = [
+            ("复制数值", ft.Icons.CONTENT_COPY, lambda: self._copy(value)),
+            (f"复制「{result}」", ft.Icons.CONTENT_COPY, lambda: self._copy(result)),
+        ]
+        if steps and steps != result:
+            items.append(("复制计算过程", ft.Icons.COPY_ALL, lambda: self._copy(steps)))
+        self._show_sheet(f"{label} = {value}" if label else value, items)
+
     def _build_chemistry_view(self) -> ft.View:
         """化学方程式计算整屏页：上方配平，下方质量计算（固定两行）。"""
         page = self.page
@@ -3213,25 +3246,30 @@ class MobileApp:
                     ],
                 ),
                 self._divider(),
-                ft.Row(
-                    spacing=0,
-                    controls=[
-                        cell(item["label"], flex=4, color=ft.Colors.PRIMARY),
-                        cell(
-                            item["decimal"],
-                            flex=3,
-                            align=ft.TextAlign.RIGHT,
-                            mono=True,
-                        ),
-                        cell(
-                            item["fraction"],
-                            flex=2,
-                            align=ft.TextAlign.RIGHT,
-                            mono=True,
-                        ),
-                        cell(item["unit"], flex=2),
-                        cell(item["steps"], flex=5, size=12),
-                    ],
+                ft.Container(
+                    border_radius=6,
+                    ink=True,
+                    on_long_press=lambda _event, data=dict(item): self._open_chem_result_menu(data),
+                    content=ft.Row(
+                        spacing=0,
+                        controls=[
+                            cell(item["label"], flex=4, color=ft.Colors.PRIMARY),
+                            cell(
+                                item["decimal"],
+                                flex=3,
+                                align=ft.TextAlign.RIGHT,
+                                mono=True,
+                            ),
+                            cell(
+                                item["fraction"],
+                                flex=2,
+                                align=ft.TextAlign.RIGHT,
+                                mono=True,
+                            ),
+                            cell(item["unit"], flex=2),
+                            cell(item["steps"], flex=5, size=12),
+                        ],
+                    ),
                 ),
                 self._divider(),
             ]

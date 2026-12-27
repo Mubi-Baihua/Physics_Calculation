@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -30,6 +31,7 @@ from ..core.chemistry import (
     format_exact,
     pretty_formula,
 )
+from .contextmenu import enable_long_press
 from .mathrender import MathDelegate
 
 #: 质量计算结果表的表头，与主界面结果表保持一致
@@ -148,6 +150,8 @@ class ChemistryPanel(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._balanced: BalancedEquation | None = None
+        self._result: MassCalculation | None = None
+        self._copy_hint = ""
         self._rows: list[CompoundRow] = []
 
         layout = QVBoxLayout(self)
@@ -232,6 +236,9 @@ class ChemistryPanel(QWidget):
         self.result_tree.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.result_tree.setMinimumHeight(84)
         self.result_tree.setMaximumHeight(124)
+        self.result_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.result_tree.customContextMenuRequested.connect(self._context_menu)
+        enable_long_press(self.result_tree, self._context_menu)  # 手机上长按等效于右键
         header = self.result_tree.header()
         for index, width in enumerate((110, 92, 58, 38)):
             header.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
@@ -263,6 +270,7 @@ class ChemistryPanel(QWidget):
         return list(self._rows)
 
     def _clear_result(self) -> None:
+        self._result = None
         self.result_tree.clear()
         self.result_tree.hide()
 
@@ -281,6 +289,7 @@ class ChemistryPanel(QWidget):
 
     def _show_result(self, result: MassCalculation) -> None:
         """结果只放进结果表（表头 + 一行），不回填输入框。"""
+        self._result = result
         self.result_tree.clear()
         item = QTreeWidgetItem(
             [
@@ -304,6 +313,45 @@ class ChemistryPanel(QWidget):
     def _on_input_edited(self, _text: str = "") -> None:
         self._reset_equation()
         _set_message(self.balance_message, "", error=False)
+
+    # -- 复制与右键菜单 ---------------------------------------------------
+    def _copy(self, text: str) -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        QGuiApplication.clipboard().setText(text)
+        shown = text if len(text) <= 20 else text[:20] + "…"
+        self._copy_hint = f"已复制「{shown}」。"
+        _set_message(self.mass_message, self._copy_hint, error=False)
+        QTimer.singleShot(2400, self._clear_copy_hint)
+
+    def _clear_copy_hint(self) -> None:
+        if self._copy_hint and self.mass_message.text() == self._copy_hint:
+            _set_message(self.mass_message, "", error=False)
+        self._copy_hint = ""
+
+    def _result_texts(self, result: MassCalculation) -> tuple[str, str, str]:
+        """返回（数值、完整结果、计算过程），与手机端长按菜单一致。"""
+        label = f"m({pretty_formula(result.unknown_formula)})"
+        value = f"{result.decimal_text()} {result.unit}".strip()
+        return value, f"{label}={value}", result.steps_text()
+
+    def _context_menu(self, position) -> None:
+        result = self._result
+        if result is None or self.result_tree.itemAt(position) is None:
+            return
+        value, result_text, steps_text = self._result_texts(result)
+        menu = QMenu(self)
+        copy_value = menu.addAction("复制数值")
+        copy_result = menu.addAction(f"复制「{result_text}」")
+        copy_steps = menu.addAction("复制计算过程")
+        chosen = menu.exec(self.result_tree.viewport().mapToGlobal(position))
+        if chosen is copy_value:
+            self._copy(value)
+        elif chosen is copy_result:
+            self._copy(result_text)
+        elif chosen is copy_steps:
+            self._copy(steps_text)
 
     # -- 操作 -------------------------------------------------------------
     def balance(self) -> None:
